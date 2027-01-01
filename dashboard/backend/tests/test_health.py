@@ -57,7 +57,8 @@ def test_no_check_for_a_while(get, db, log):
 
 
 def sent(log, provider, code=False, ago=0):
-    subject = "Your Universeaty Access Code" if code else "Universeaty Course Alert: x"
+    alert = "MATH 1ZA3 LEC C01: 2 seats open (Jan 5, 2:05 PM)"
+    subject = "Your Universeaty Access Code" if code else alert
     log(
         f"HTML Email successfully sent to a@b.ca with subject '{subject}' via {provider}",
         module="email_utils",

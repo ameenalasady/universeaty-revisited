@@ -1,0 +1,22 @@
+{# Pieces shared by the emails #}
+
+{# Outlook for Windows ignores the padding of a link, so the cell has its own for it #}
+{% macro button(url, label, padding="14px 8px", size="17px") %}
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"><tr><td align="center" bgcolor="#15803d" style="border-radius:10px;background-color:#15803d;mso-padding-alt:{{ padding }}"><a href="{{ url }}" style="display:block;padding:{{ padding }};font-size:{{ size }};line-height:20px;font-weight:600;color:#ffffff;text-decoration:none">{{ label }}</a></td></tr></table>
+{% endmacro %}
+
+{% macro footer_link(url, label) %}
+<a class="muted" href="{{ url }}" style="display:inline-block;padding:12px 16px 12px 0;color:#525252;text-decoration:underline">{{ label }}</a>
+{% endmacro %}
+
+{% macro alert_footer(text, again, stop_url) %}
+<tr><td class="line" align="left" style="padding-top:32px;border-bottom:1px solid #e5e5e5;font-size:0;line-height:0">&nbsp;</td></tr>
+<tr><td class="muted" align="left" style="padding-top:20px;font-size:14px;line-height:20px;color:#525252">
+<p style="margin:0 0 4px">{{ text }} <a class="muted" href="{{ site_url }}" style="color:#525252;text-decoration:underline;white-space:nowrap">{{ again }}</a>.</p>
+{{ footer_link(manage_url, "Manage watches") }}
+{% if stop_url %}
+{{ footer_link(stop_url, "Stop all alerts") }}
+{% endif %}
+{{ footer_link(support_url, "Support") }}
+</td></tr>
+{% endmacro %}

@@ -35,7 +35,6 @@ DATA_DIR = os.path.join(PROJECT_ROOT, "data")
 DATABASE_FILENAME = "course_watches.db"
 DATABASE_PATH = os.path.join(DATA_DIR, DATABASE_FILENAME)
 TEMPLATE_DIR = os.path.join(CONFIG_DIR, "templates")  # src/timetable_checker/templates/
-TEMPLATE_FILENAME = "notification_template.html"
 
 # Logging Settings
 LOG_LEVEL_STR = os.environ.get("LOG_LEVEL", "INFO").upper()
