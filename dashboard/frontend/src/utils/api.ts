@@ -5,14 +5,11 @@ export const API_BASE =
       ? "http://192.168.0.43:8085"
       : "";
 
-export type WatchStatus = "pending" | "notified" | "error" | "cancelled";
+/** "term_ended" is a pending watch whose term is over, so its seats aren't checked */
+export type WatchStatus = "pending" | "term_ended" | "notified" | "error" | "cancelled";
 
-export interface StatusCounts {
-  pending: number;
-  notified: number;
-  error: number;
-  cancelled: number;
-}
+/** What an alert goes to. "both" is an email address and a phone number. */
+export type WatchContact = "email" | "phone" | "both";
 
 export interface DailyPoint {
   date: string;
@@ -24,9 +21,11 @@ export interface DailyPoint {
 
 export interface DbOverview {
   total_watches: number;
-  status_counts: StatusCounts;
+  status_counts: Record<WatchStatus, number>;
+  pending_contacts: Record<WatchContact, number>;
   watched_courses: number;
   unique_users: number;
+  phone_only_users: number;
   terms_with_watches: number;
   course_offerings: number;
   total_snapshots: number;
@@ -54,13 +53,18 @@ export interface TopOpening {
 }
 
 export interface TopUser {
-  email: string;
+  /** null for someone with only a phone number, who phone_id then tells apart */
+  email: string | null;
+  phone_id: string | null;
+  phone_digits: string | null;
   watch_count: number;
   notified: number;
 }
 
 export interface TermStat {
   term_id: string;
+  name: string;
+  finished: boolean;
   watch_count: number;
 }
 
@@ -74,10 +78,14 @@ export interface DbTop {
 export interface WatchRow {
   id: number;
   term_id: string;
+  term_name: string;
   course_code: string;
   section_key: string;
   section_display: string;
-  email: string;
+  email: string | null;
+  /** The last two digits. The number is deleted when the watch is over. */
+  phone_digits: string | null;
+  contact: WatchContact;
   status: WatchStatus;
   created_at: string;
   last_checked_at: string | null;
@@ -124,31 +132,103 @@ export interface StatusPayload {
 }
 
 export interface LogStats {
-  exists: boolean;
-  size_bytes: number;
-  line_count: number;
-  levels: Record<string, number>;
-  first_ts: string | null;
-  last_ts: string | null;
   requests: {
     total: number;
     statuses: Record<string, number>;
     errors_4xx: number;
     errors_5xx: number;
-    avg_ms: number | null;
     p95_ms: number | null;
-    max_ms: number | null;
-    slowest: { duration_ms: number; line: string }[];
   };
-  cycles: {
-    count: number;
-    last_duration_s: number | null;
-    avg_duration_s: number | null;
-    max_duration_s: number | null;
-  };
-  email: { failures: number; sent: number };
-  latest_queue_depth: number | null;
-  lines_per_hour: Record<string, number>;
+  lines_per_hour: { start: number; lines: number }[];
+}
+
+export type HealthLevel = "ok" | "warning" | "error" | "off";
+
+export interface SeatChecks {
+  level: HealthLevel;
+  reason: "late" | "many_missed" | "some_missed" | "missed_earlier" | null;
+  last: {
+    at: number;
+    seconds: number;
+    failed: boolean;
+    groups: number;
+    groups_fetched: number;
+    courses: number;
+    courses_covered: number;
+  } | null;
+  average_seconds: number | null;
+  longest_seconds: number | null;
+  windows: {
+    hours: number;
+    checks: number;
+    ended_early: number;
+    groups: number;
+    groups_missed: number;
+    courses_missed_share: number | null;
+  }[];
+  by_hour: { start: number; checks: number; courses_missed_share: number | null }[];
+}
+
+export interface EmailHealth {
+  level: HealthLevel;
+  /** No provider takes emails now */
+  stopped: boolean;
+  /** Why alerts go through the backup now, or null if they don't */
+  backup_reason: "daily_share_used" | "paused" | "last_email" | null;
+  primary: {
+    name: string | null;
+    limit: number;
+    alert_limit: number;
+    used: number;
+    alerts: number;
+    codes: number;
+    resets_at: number;
+    paused_until: number | null;
+  } | null;
+  backup: { name: string; alerts: number; codes: number; paused_until: number | null };
+  last_sent_at: number | null;
+  alerts_not_sent: number;
+  problem_count: number;
+  problems: { at: number; text: string }[];
+}
+
+export interface TextHealth {
+  state: "on" | "paused" | "used_up" | "daily_limit" | "off";
+  level: HealthLevel;
+  off_reason: string | null;
+  paused_until: number | null;
+  nearly_out: boolean;
+  balance: { dollars: number; at: number } | null;
+  min_balance: number;
+  budget: number;
+  spent: number;
+  texts_left: number;
+  days_left: number | null;
+  last_24h: { alerts: number; alert_limit: number; codes: number; code_limit: number };
+  per_day: { date: string; alerts: number; codes: number }[];
+  /** Pending watches that a text is the only alert for */
+  only_by_text: number;
+  problem_count: number;
+  problems: {
+    at: number;
+    kind: "alert" | "code" | "removed";
+    to: string | null;
+    reason: string;
+  }[];
+}
+
+export interface TextsNotSetUp {
+  state: "not_set_up";
+  level: HealthLevel;
+  off_reason: string | null;
+}
+
+export interface Health {
+  seat_checks: SeatChecks;
+  /** These two are null if the database can't be read, and then there is an error */
+  email: EmailHealth | null;
+  texts: TextHealth | TextsNotSetUp | null;
+  error: string | null;
 }
 
 async function getJson<T>(path: string): Promise<T> {
@@ -176,11 +256,16 @@ export function fetchLogStats(): Promise<LogStats> {
   return getJson<LogStats>("/api/logs/stats");
 }
 
+export function fetchHealth(): Promise<Health> {
+  return getJson<Health>("/api/health");
+}
+
 export interface WatchQuery {
   page?: number;
   limit?: number;
   search?: string;
   status?: WatchStatus | "";
+  contact?: WatchContact | "";
   term?: string;
 }
 
@@ -190,6 +275,7 @@ export function fetchWatches(query: WatchQuery): Promise<WatchPage> {
   params.set("limit", String(query.limit ?? 25));
   if (query.search) params.set("search", query.search);
   if (query.status) params.set("status", query.status);
+  if (query.contact) params.set("contact", query.contact);
   if (query.term) params.set("term", query.term);
   return getJson<WatchPage>(`/api/db/watches?${params.toString()}`);
 }

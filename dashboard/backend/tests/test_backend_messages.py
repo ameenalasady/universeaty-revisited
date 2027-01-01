@@ -1,0 +1,246 @@
+"""
+The patterns for the log against what the main backend really logs: its own code runs here
+against fake servers and writes the log that is read. If one of these tests fails after a
+message was reworded, its pattern in log_stats.py has to follow.
+"""
+
+import logging
+import threading
+from unittest.mock import Mock, patch
+
+import pytest
+from app.utils.log_stats import LogReader
+from conftest import OTHER_PHONE, PHONE
+from tests.alert_helpers import FALL, make_client, run_workers, watch
+from timetable_checker import email_utils, logging_config, sms_alerts, twilio_api
+from timetable_checker.email_quota import DailyQuota
+from timetable_checker.sms_settings import load_sms_settings
+from timetable_checker.twilio_api import Outcome, SendResult
+
+STUDENT = "student@example.com"
+MATH = "MATH 1ZA3"
+
+
+@pytest.fixture
+def backend_log(tmp_path, monkeypatch):
+    """The main backend's own log file. Returns what the dashboard reads from it."""
+    root = logging.getLogger()
+    handlers, level = root.handlers[:], root.level
+    root.handlers.clear()
+    monkeypatch.setattr(logging_config, "LOG_DIRECTORY", str(tmp_path))
+    monkeypatch.setattr(logging_config, "LOG_FILE_PATH", str(tmp_path / "real.log"))
+    logging_config.setup_logging()
+    yield lambda: LogReader(str(tmp_path / "real.log")).read()
+    for handler in root.handlers:
+        handler.close()
+    root.handlers[:] = handlers
+    root.setLevel(level)
+
+
+def run_check(client):
+    """One round of the loop that checks the seats."""
+    client.shutdown_event = Mock(
+        wait=lambda _: False, is_set=Mock(side_effect=[False, True])
+    )
+    client._watch_check_loop(15)
+
+
+# --- Seat checks ---
+
+
+def test_check_that_works(backend_log, tmp_path):
+    client = make_client(tmp_path, {FALL: {MATH: {"C01": 0}}})
+    watch(client, STUDENT, MATH, "C01")
+    run_check(client)
+    stats = backend_log()
+    (check,) = stats.checks
+    assert (check.groups, check.groups_fetched) == (1, 1)
+    assert (check.courses, check.courses_covered) == (1, 1)
+    assert not check.failed and check.missed == 0
+    assert stats.started_at
+
+
+def test_check_whose_groups_fail(backend_log, tmp_path):
+    client = make_client(tmp_path, {})
+    watch(client, STUDENT, MATH, "C01")
+    client.fetcher.on_fetch = Mock(side_effect=TimeoutError("read timed out"))
+    run_check(client)
+    (check,) = backend_log().checks
+    assert (check.groups, check.groups_fetched) == (1, 0)
+    assert check.missed == 1
+
+
+def test_check_without_anything_to_check(backend_log, tmp_path):
+    run_check(make_client(tmp_path, {}))
+    (check,) = backend_log().checks
+    assert not check.failed and check.missed == 0
+
+
+def test_check_that_ends_early(backend_log, tmp_path):
+    client = make_client(tmp_path, {})
+    watch(client, STUDENT, MATH, "C01")
+    client.terms = []
+    run_check(client)
+    (check,) = backend_log().checks
+    assert check.failed and check.missed == 1
+
+
+# --- Emails ---
+
+
+@pytest.fixture
+def servers(tmp_path, monkeypatch):
+    """Two providers that don't connect anywhere. Set `sendmail` to make one fail."""
+    providers = {}
+    for name, quota in (
+        ("smtp.primary.example", DailyQuota("smtp.primary.example", 2, tmp_path / "q")),
+        ("Gmail", None),
+    ):
+        provider = email_utils._Provider(
+            name, "localhost", 1, "user", "password", "us@example.com", True, quota
+        )
+        provider.rate_limiter = Mock()
+        provider.smtp = Mock(outcome_unknown=False)
+        provider.smtp.noop.return_value = (250, b"ok")
+        providers[name] = provider
+    monkeypatch.setattr(email_utils, "_providers", list(providers.values()))
+    monkeypatch.setattr(email_utils, "_open_connection", lambda p: p.smtp)
+    monkeypatch.setattr(email_utils, "EMAIL_SENDER", "us@example.com")
+    monkeypatch.setattr(email_utils, "EMAIL_PASSWORD", "password")
+    monkeypatch.setattr(email_utils, "PRIMARY_SMTP_AUTH_RESERVE", 1)
+    return list(providers.values())
+
+
+def send_alert(tmp_path, email=STUDENT):
+    client = make_client(tmp_path, {FALL: {MATH: {"C01": 3}}})
+    watch(client, email, MATH, "C01")
+    run_check(client)
+    run_workers(client)
+
+
+def test_emails_by_provider_and_kind(backend_log, servers, tmp_path):
+    send_alert(tmp_path)
+    send_alert(tmp_path, "other@example.com")  # over the daily share for alerts
+    # In a thread like the API's, whose name has a space
+    thread = threading.Thread(
+        target=email_utils.send_auth_email, args=(STUDENT, "ABC-123", "https://x.test")
+    )
+    thread.start()
+    thread.join()
+    stats = backend_log()
+    assert [(e.provider, e.is_code) for e in stats.emails] == [
+        ("smtp.primary.example", False),
+        ("Gmail", False),
+        ("smtp.primary.example", True),
+    ]
+    assert stats.primary_provider == "smtp.primary.example"
+    assert not stats.email_problems and not stats.alerts_not_sent
+
+
+def test_failed_emails(backend_log, servers, tmp_path):
+    for provider in servers:
+        provider.smtp.sendmail.side_effect = email_utils.smtplib.SMTPDataError(
+            451, b"try again later"
+        )
+    send_alert(tmp_path)
+    stats = backend_log()
+    assert len(stats.alerts_not_sent) == 1
+    assert ["451" in p.text for p in stats.email_problems] == [True, True]
+    assert not stats.emails and not stats.provider_paused_until
+
+
+def test_paused_provider(backend_log, servers):
+    primary, gmail = servers
+    primary.circuit.record_sending_limit()
+    for _ in range(email_utils.SMTP_CIRCUIT_FAILURE_THRESHOLD):
+        gmail.circuit.record_failure()
+    until = backend_log().provider_paused_until
+    assert set(until) == {"smtp.primary.example", "Gmail"}
+    gmail.circuit.record_success()
+    assert set(backend_log().provider_paused_until) == {"smtp.primary.example"}
+
+
+# --- Texts ---
+
+
+@pytest.fixture
+def sms(backend_log, db, monkeypatch):
+    settings, _ = load_sms_settings(
+        {
+            "TWILIO_ACCOUNT_SID": "AC" + "0" * 32,
+            "TWILIO_API_KEY_SID": "SK" + "0" * 32,
+            "TWILIO_API_KEY_SECRET": "not-a-real-secret",
+            "TWILIO_FROM_NUMBER": "+12895550100",
+        }
+    )
+    monkeypatch.setattr(twilio_api, "read_balance", lambda _: 14_200_000)
+    alerts = sms_alerts.SmsAlerts(db.path, settings)
+    alerts.refresh_balance()
+    return alerts
+
+
+def test_texts_on_and_balance(backend_log, sms):
+    sms.start()
+    sms.stop()
+    stats = backend_log()
+    assert stats.texts_on
+    assert stats.balance[1:] == (14.2, 0, 12)
+
+
+def test_texts_off(backend_log, tmp_path):
+    with patch.dict("os.environ", {"TWILIO_ACCOUNT_SID": "AC1"}):
+        sms_alerts.SmsAlerts(str(tmp_path / "off.db"))
+    assert "TWILIO_ACCOUNT_SID" in backend_log().texts_off_reason
+
+
+@pytest.mark.parametrize("outcome", Outcome)
+def test_results_of_texts(backend_log, sms, db, outcome):
+    request_id = db.watch(phone=OTHER_PHONE)
+    db.watch(phone=PHONE)
+    opening = {
+        "request_id": request_id,
+        "term_id": FALL,
+        "course_code": MATH,
+        "section_key": "1",
+        "section_display": "LEC C01",
+        "open_seats": 1,
+    }
+    with patch.object(twilio_api, "send_message", return_value=SendResult(outcome)):
+        sms._send_alert(OTHER_PHONE, [opening], float("inf"))
+        sms._paused_until = 0
+        sms._send_code(PHONE)
+    stats = backend_log()
+    found = {(p.kind, p.to, p.reason) for p in stats.text_problems}
+    if outcome is Outcome.ACCEPTED:
+        assert not found
+        return
+    assert {("code", "***23", outcome.name), ("alert", "***99", outcome.name)} <= found
+    removed = outcome in (Outcome.UNSUBSCRIBED, Outcome.BAD_NUMBER)
+    assert any(kind == "removed" for kind, _, _ in found) == removed
+    paused = outcome in (Outcome.ACCOUNT_PROBLEM, Outcome.UNKNOWN)
+    assert bool(stats.texts_paused_until) == paused
+
+
+def test_codes_that_are_not_sent(backend_log, sms, db):
+    with patch.object(
+        twilio_api, "send_message", return_value=SendResult(Outcome.ACCEPTED)
+    ):
+        sms._send_code(PHONE)  # not on a watch, which is no problem
+        db.watch(phone=PHONE)
+        for _ in range(4):
+            sms._send_code(PHONE)
+    assert [p[1:] for p in backend_log().text_problems] == [
+        ("code", "***23", "DAILY_LIMIT")
+    ]
+
+
+# --- The API ---
+
+
+def test_requests(backend_log):
+    from tests import api
+
+    api.app.test_client().get("/health")
+    traffic = backend_log().traffic()
+    assert traffic["requests"]["total"] == 1
+    assert traffic["requests"]["p95_ms"] >= 0

@@ -11,7 +11,7 @@ export interface ParsedLogLine {
 }
 
 const LINE_RE =
-  /^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}) - (CRITICAL|ERROR|WARNING|INFO|DEBUG) - (\S+) - (\S+) - (.*)$/;
+  /^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}) - (CRITICAL|ERROR|WARNING|INFO|DEBUG) - (\S+) - (.+?) - (.*)$/;
 
 let nextId = 0;
 

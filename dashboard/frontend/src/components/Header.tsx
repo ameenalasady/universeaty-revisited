@@ -1,12 +1,20 @@
 import { Eye, LayoutDashboard } from "lucide-react";
 
+import type { HealthLevel } from "@/utils/api";
+
 interface HeaderProps {
   serviceActive: boolean | null;
+  summary: { level: HealthLevel; text: string } | null;
   uptime: string | null;
   onGoHome?: () => void;
 }
 
-export const Header: React.FC<HeaderProps> = ({ serviceActive, uptime, onGoHome }) => {
+export const Header: React.FC<HeaderProps> = ({ serviceActive, summary, uptime, onGoHome }) => {
+  // Everything else depends on the service, so that comes first
+  const { level, text } =
+    serviceActive === false
+      ? { level: "error", text: "Service down" }
+      : (summary ?? { level: "off", text: "Checking…" });
   return (
     <header className="border-b border-border/40">
       <div className="mx-auto flex max-w-6xl flex-col items-center gap-4 px-4 py-4 text-center sm:flex-row sm:justify-between sm:gap-5 sm:px-6 sm:py-5 sm:text-left lg:px-8">
@@ -36,20 +44,16 @@ export const Header: React.FC<HeaderProps> = ({ serviceActive, uptime, onGoHome 
         <div className="flex shrink-0 items-center gap-2">
           <span
             className={`inline-flex h-2 w-2 rounded-full ${
-              serviceActive === null
-                ? "bg-yellow-500"
-                : serviceActive
-                  ? "bg-green-500"
-                  : "bg-red-500"
+              level === "error" ? "bg-red-500" : level === "ok" ? "bg-green-500" : "bg-yellow-500"
             }`}
             aria-hidden="true"
           />
-          <span className="text-xs font-semibold text-muted-foreground sm:text-sm">
-            {serviceActive === null
-              ? "Checking service…"
-              : serviceActive
-                ? "Service active"
-                : "Service down"}
+          <span
+            className={`text-xs font-semibold sm:text-sm ${
+              level === "error" ? "text-red-400" : "text-muted-foreground"
+            }`}
+          >
+            {text}
           </span>
           {uptime && uptime !== "N/A" && (
             <span className="hidden rounded-md border border-border/60 bg-muted/30 px-2 py-0.5 font-mono text-xs text-muted-foreground sm:inline-block">

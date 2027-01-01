@@ -4,47 +4,32 @@ import threading
 import time
 
 
-class TTLCache:
-    def __init__(self, ttl_seconds=30):
-        self.ttl_seconds = ttl_seconds
-        self._store = {}
-        self._lock = threading.Lock()
-
-    def get(self, key):
-        with self._lock:
-            item = self._store.get(key)
-            if item is None:
-                return None
-            value, expires_at = item
-            if time.monotonic() > expires_at:
-                self._store.pop(key, None)
-                return None
-            return value
-
-    def set(self, key, value):
-        with self._lock:
-            self._store[key] = (value, time.monotonic() + self.ttl_seconds)
-
-    def clear(self):
-        with self._lock:
-            self._store.clear()
-
-
-def ttl_cache(ttl_seconds=30):
-    cache = TTLCache(ttl_seconds)
+def ttl_cache(ttl_seconds):
+    """
+    Keeps the result of a function without arguments. Requests that come while it is
+    being worked out wait for that result, instead of doing the same work again.
+    """
 
     def decorator(func):
-        @functools.wraps(func)
-        def wrapper(*args, **kwargs):
-            key = (args, tuple(sorted(kwargs.items())))
-            cached = cache.get(key)
-            if cached is not None:
-                return cached
-            value = func(*args, **kwargs)
-            cache.set(key, value)
-            return value
+        lock = threading.Lock()
+        result = None
+        expires_at = 0.0
 
+        @functools.wraps(func)
+        def wrapper():
+            nonlocal result, expires_at
+            with lock:
+                if time.monotonic() >= expires_at:
+                    result = func()
+                    expires_at = time.monotonic() + ttl_seconds
+                return result
+
+        def clear():
+            nonlocal expires_at
+            with lock:
+                expires_at = 0.0
+
+        wrapper.clear = clear
         return wrapper
 
-    decorator.cache = cache
     return decorator

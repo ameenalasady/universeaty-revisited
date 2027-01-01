@@ -3,6 +3,7 @@ import os
 
 from app.config import STATIC_DIR
 from app.routes.database import database_bp
+from app.routes.health import health_bp
 from app.routes.logs import logs_bp
 from app.routes.status import status_bp
 from flask import Flask, jsonify, request, send_from_directory
@@ -18,6 +19,7 @@ CORS(app)
 app.register_blueprint(status_bp)
 app.register_blueprint(database_bp)
 app.register_blueprint(logs_bp)
+app.register_blueprint(health_bp)
 
 
 def _index_exists():

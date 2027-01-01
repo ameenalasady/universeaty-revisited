@@ -1,0 +1,5 @@
+# For the tests, which run the main backend's own code to make a database and a log
+-r requirements.txt
+-r ../../backend/requirements.txt
+pytest>=9.0.0
+ruff>=0.11.0
