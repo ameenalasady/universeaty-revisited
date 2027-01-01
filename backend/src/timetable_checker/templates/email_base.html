@@ -1,0 +1,40 @@
+{# The frame of every email. Everything essential is inline, because some mail apps drop
+   the <style> blocks. Colours also have to survive apps that invert them on their own. #}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="supported-color-schemes" content="light dark">
+<meta name="format-detection" content="telephone=no, date=no, address=no, email=no, url=no">
+<title>{{ subject }}</title>
+<!--[if mso]><style>td, h1, h2, p, a { font-family: Arial, sans-serif !important; }</style><![endif]-->
+<style>
+@media (prefers-color-scheme: dark) {
+  .page { background-color: #0a0a0a !important; }
+  .text { color: #fafafa !important; }
+  .muted { color: #a3a3a3 !important; }
+  .seats { color: #4ade80 !important; }
+  .line { border-color: #333333 !important; }
+}
+</style>
+<style>a[x-apple-data-detectors] { color: inherit !important; text-decoration: none !important; }</style>
+</head>
+<body class="page" style="margin:0;padding:0;background-color:#ffffff">
+<div style="display:none;max-height:0;overflow:hidden;mso-hide:all">{% block preview %}{% endblock %}</div>
+<table class="page" role="presentation" lang="en" width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="#ffffff" style="background-color:#ffffff">
+<tr><td align="center" style="padding:24px 24px 32px;font-family:-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,Helvetica,Arial,sans-serif">
+<!--[if mso]><table role="presentation" width="480" cellpadding="0" cellspacing="0" border="0"><tr><td><![endif]-->
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width:480px;table-layout:fixed">
+<tr><td align="left" style="padding-bottom:28px;font-size:16px;line-height:24px"><a class="text" href="{{ site_url }}" style="color:#171717;font-weight:700;text-decoration:none">universeaty<span class="muted" style="color:#525252">.ca</span></a></td></tr>
+<tr><td align="left" style="word-break:break-word;overflow-wrap:anywhere">
+{% block content %}{% endblock %}
+</td></tr>
+{% block footer %}{% endblock %}
+</table>
+<!--[if mso]></td></tr></table><![endif]-->
+</td></tr>
+</table>
+</body>
+</html>

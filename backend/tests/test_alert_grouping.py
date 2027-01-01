@@ -40,16 +40,17 @@ def sections(*names, seats=1):
     return dict.fromkeys(names, seats)
 
 
-def test_single_opening_keeps_its_subject_and_layout(tmp_path, outbox):
+def test_single_opening(tmp_path, outbox):
     client = make_client(tmp_path, {FALL: {CHEM: {"C01": 3, "C02": 0}}})
     opened = watch(client, EMAIL, CHEM, "C01")
     full = watch(client, EMAIL, CHEM, "C02")
     cycle(client)
 
     [email] = outbox.sent
-    assert email["subject"] == f"Universeaty Course Alert: Seats Open in {CHEM}"
-    assert f"this specific request (ID: {opened})" in email["text"]
-    assert "Open seats: 3" in email["text"]
+    assert email["subject"].startswith(f"{CHEM} LEC C01: 3 seats open (")
+    for body in (email["text"], email["html"]):
+        assert "3 seats open" in body
+        assert "Mon 08:30–09:20" in body
     assert email["headers"]["List-Unsubscribe-Post"] == "List-Unsubscribe=One-Click"
     assert statuses(client) == {opened: "notified", full: "pending"}
     assert rows(client)[full]["last_checked_at"]
@@ -62,11 +63,11 @@ def test_several_openings_in_one_course(tmp_path, outbox):
     cycle(client)
 
     [email] = outbox.sent
-    assert email["subject"] == f"Universeaty Course Alert: 3 Sections Open in {CHEM}"
+    assert email["subject"].startswith(f"3 sections open in {CHEM} (")
     assert "List-Unsubscribe" in email["headers"]
     for body in (email["text"], email["html"]):
-        assert "3 open seats" in body
-        assert "1 open seat" in body
+        assert "3 seats" in body
+        assert "1 seat" in body
         for section in ("C01", "C02", "C03"):
             assert f"LEC {section}" in body
             assert f"Teacher {section}" in body
@@ -95,14 +96,14 @@ def test_mixed_courses_and_terms(tmp_path, outbox):
 
     by_email = {email["email"]: email for email in outbox.sent}
     assert len(outbox.sent) == 2
-    assert by_email[OTHER]["subject"].endswith(f"Seats Open in {MATH}")
+    assert by_email[OTHER]["subject"].startswith(f"{MATH} LEC C01: 1 seat open (")
     mine = by_email[EMAIL]
-    assert mine["subject"].endswith(f"4 Sections Open in {CHEM} and {MATH}")
-    headings = re.findall(r"^== (.*) ==$", mine["text"], re.MULTILINE)
+    assert mine["subject"].startswith(f"4 sections open in {CHEM} and {MATH} (")
+    headings = re.findall(r"^(.*)\nRegister: ", mine["text"], re.MULTILINE)
     assert headings == [
-        f"{CHEM}, Fall 2026 ({FALL})",
-        f"{MATH}, Fall 2026 ({FALL})",
-        f"{CHEM}, Winter 2027 ({WINTER})",
+        f"{CHEM}, Fall 2026",
+        f"{MATH}, Fall 2026",
+        f"{CHEM}, Winter 2027",
     ]
     for term, course in ((FALL, CHEM), (FALL, MATH), (WINTER, CHEM)):
         link = f"term={term}&course_0_0={course.replace(' ', '-')}"
@@ -117,8 +118,8 @@ def test_subject_with_many_courses(tmp_path, outbox):
     for course in courses:
         watch(client, EMAIL, course, "C01")
     cycle(client)
-    assert outbox.sent[0]["subject"].endswith(
-        "4 Sections Open in MATH 1AA3, MATH 2AA3 and 2 More"
+    assert outbox.sent[0]["subject"].startswith(
+        "4 sections open in MATH 1AA3, MATH 2AA3 and 2 more ("
     )
 
 
@@ -185,8 +186,10 @@ def test_very_large_group_names_every_section(tmp_path, outbox):
     cycle(client)
 
     [email] = outbox.sent
-    assert "60 Sections Open" in email["subject"]
-    for body in (email["text"], email["html"]):
+    assert "60 sections open" in email["subject"]
+    # After the hidden preview line. The short lists have no-break spaces.
+    html = email["html"].split("</div>", 1)[1].replace("\u00a0", " ")
+    for body in (email["text"], html):
         for name in names:
             assert len(re.findall(rf"LEC {name}\b", body)) == 1
         assert body.count("Teacher ") == email_utils.MAX_DETAILED_SECTIONS
@@ -213,9 +216,8 @@ def test_failure_backs_off_and_retries_the_whole_group(tmp_path, outbox, failure
 
     expire_backoff(client)
     cycle(client)
-    assert [e["subject"] for e in outbox.sent] == [
-        f"Universeaty Course Alert: 2 Sections Open in {CHEM}"
-    ]
+    [email] = outbox.sent
+    assert email["subject"].startswith(f"2 sections open in {CHEM} (")
     assert all(
         (row["status"], row["notify_fail_count"]) == ("notified", 0)
         for row in rows(client).values()
@@ -232,7 +234,7 @@ def test_requests_in_flight_or_backing_off_are_left_out(tmp_path, outbox):
     cycle(client)
 
     [email] = outbox.sent
-    assert "2 Sections Open" in email["subject"]
+    assert "2 sections open" in email["subject"]
     assert "LEC C01" not in email["text"]
     assert "LEC C02" not in email["text"]
     assert statuses(client) == {
@@ -328,7 +330,7 @@ def test_cancelling_one_queued_request_drops_only_that_one(tmp_path, outbox):
     client.storage.cancel_request(EMAIL, cancelled)
     run_workers(client)
     [email] = outbox.sent
-    assert email["subject"] == f"Universeaty Course Alert: Seats Open in {CHEM}"
+    assert email["subject"].startswith(f"{CHEM} LEC C02: 1 seat open (")
     assert "LEC C01" not in email["text"]
     assert statuses(client) == {cancelled: "cancelled", kept: "notified"}
 
