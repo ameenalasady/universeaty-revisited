@@ -1,22 +1,16 @@
-import React, { useState, useMemo, useRef, useCallback, useEffect } from "react";
+import React, { useCallback, useMemo, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { useCourses } from "@/hooks/useCourseData";
 import { Label } from "@/components/ui/label";
 import { Button } from "@/components/ui/button";
+import { Dialog, DialogTrigger } from "@/components/ui/dialog";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
-import {
-  Command,
-  CommandEmpty,
-  CommandGroup,
-  CommandInput,
-  CommandItem,
-  CommandList,
-} from "@/components/ui/command";
-import { Loader2, ChevronsUpDown, Check, BookOpen } from "lucide-react";
+import { Loader2, ChevronsUpDown, BookOpen } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useCourseSelection } from "@/hooks/useCourseSelection";
-
-const INITIAL_COURSE_COUNT = 30;
-const LOAD_MORE_COUNT = 30;
+import { useMediaQuery } from "@/hooks/useMediaQuery";
+import CoursePicker from "./CoursePicker";
+import CourseSheet from "./CourseSheet";
 
 export const CourseSelector: React.FC = () => {
   // No props needed from App
@@ -26,71 +20,19 @@ export const CourseSelector: React.FC = () => {
   // Fetch courses based on selectedTerm from context
   const { data: courses = [], isLoading, isFetching, isError, error } = useCourses(selectedTerm);
 
-  // Local UI state
-  const [isCoursePopoverOpen, setIsCoursePopoverOpen] = useState(false);
-  const [visibleCourseCount, setVisibleCourseCount] = useState(INITIAL_COURSE_COUNT);
-  const [courseSearchQuery, setCourseSearchQuery] = useState("");
-  const commandListRef = useRef<HTMLDivElement>(null);
+  const [isOpen, setIsOpen] = useState(false);
+  const buttonRef = useRef<HTMLButtonElement>(null);
+  // Touch screens of any size have a keyboard that would cover a dropdown
+  const isTouch = useMediaQuery("(pointer: coarse)");
 
-  // Effect to reset local state when term changes or popover closes
-  useEffect(() => {
-    setVisibleCourseCount(INITIAL_COURSE_COUNT);
-    if (commandListRef.current) {
-      commandListRef.current.scrollTop = 0;
+  const close = useCallback(() => setIsOpen(false), []);
+
+  const handleSelect = (courseCode: string) => {
+    if (courseCode !== selectedCourse) {
+      setSelectedCourse(courseCode); // Use context setter
     }
-    if (!isCoursePopoverOpen) {
-      setCourseSearchQuery("");
-    }
-    // Depends on selectedTerm from context now
-  }, [selectedTerm, isCoursePopoverOpen]);
-
-  // Internal select handler using context setter
-  const handleCourseSelectInternal = useCallback(
-    (currentValue: string) => {
-      const courseCode = currentValue;
-      if (courseCode !== selectedCourse) {
-        setSelectedCourse(courseCode); // Use context setter
-      }
-      setIsCoursePopoverOpen(false);
-      // Include stable setter from context in dependencies
-    },
-    [selectedCourse, setSelectedCourse]
-  );
-
-  // Scroll handler for infinite scroll
-  const handleCourseScroll = useCallback(
-    (event: React.UIEvent<HTMLDivElement>) => {
-      if (courseSearchQuery) return; // Disable infinite scroll when searching
-
-      const target = event.currentTarget;
-      const threshold = 50;
-
-      if (
-        target.scrollTop + target.clientHeight >= target.scrollHeight - threshold &&
-        visibleCourseCount < courses.length
-      ) {
-        setVisibleCourseCount((prevCount) => Math.min(prevCount + LOAD_MORE_COUNT, courses.length));
-      }
-    },
-    [courses.length, visibleCourseCount, courseSearchQuery]
-  );
-
-  // Filter/slice courses for display
-  const filteredAndDisplayedCourses = useMemo(() => {
-    const query = courseSearchQuery.trim().toLowerCase();
-    const sourceCourses = courses ?? [];
-
-    if (query) {
-      return sourceCourses.filter((course) => course.toLowerCase().includes(query));
-    }
-    return sourceCourses.slice(0, visibleCourseCount);
-  }, [courses, courseSearchQuery, visibleCourseCount]);
-
-  // Determine if more courses can be loaded
-  const canLoadMoreCourses = useMemo(() => {
-    const sourceCourses = courses ?? [];
-    return !courseSearchQuery && visibleCourseCount < sourceCourses.length;
-  }, [courseSearchQuery, visibleCourseCount, courses]);
+    close();
+  };
 
   // Determine placeholder text based on context and query state
   const courseSelectPlaceholder = useMemo(() => {
@@ -106,6 +48,40 @@ export const CourseSelector: React.FC = () => {
   // Determine if the button should be disabled
   const isDisabled = !selectedTerm || isLoading || (!courses && !isError);
 
+  const button = (
+    <Button
+      ref={buttonRef}
+      id="course-select-button"
+      variant="outline"
+      role="combobox"
+      aria-expanded={isOpen}
+      className={cn(
+        "w-full justify-between h-11 rounded-lg font-normal",
+        isError && "border-destructive/50 text-destructive"
+      )}
+      disabled={isDisabled}
+      // Use selectedCourse from context
+      aria-label={selectedCourse ? `Selected course: ${selectedCourse}` : "Select Course"}
+    >
+      <span className="truncate">
+        {/* Use selectedCourse from context */}
+        {selectedCourse || courseSelectPlaceholder}
+      </span>
+      {isLoading || isFetching ? (
+        <Loader2 className="animate-spin" />
+      ) : (
+        <ChevronsUpDown className="opacity-50" />
+      )}
+    </Button>
+  );
+
+  const pickerProps = {
+    courses,
+    selectedCourse,
+    isLoading: isFetching,
+    onSelect: handleSelect,
+  };
+
   return (
     <div className="space-y-2">
       <Label
@@ -115,78 +91,27 @@ export const CourseSelector: React.FC = () => {
         <BookOpen className="h-3.5 w-3.5 text-muted-foreground" />
         Course
       </Label>
-      <Popover open={isCoursePopoverOpen} onOpenChange={setIsCoursePopoverOpen}>
-        <PopoverTrigger asChild>
-          <Button
-            id="course-select-button"
-            variant="outline"
-            role="combobox"
-            aria-expanded={isCoursePopoverOpen}
-            className={cn(
-              "w-full justify-between h-11 rounded-lg font-normal",
-              isError && "border-destructive/50 text-destructive"
-            )}
-            disabled={isDisabled}
-            // Use selectedCourse from context
-            aria-label={selectedCourse ? `Selected course: ${selectedCourse}` : "Select Course"}
-          >
-            <span className="truncate">
-              {/* Use selectedCourse from context */}
-              {selectedCourse || courseSelectPlaceholder}
-            </span>
-            {isLoading || isFetching ? (
-              <Loader2 className="animate-spin" />
-            ) : (
-              <ChevronsUpDown className="opacity-50" />
-            )}
-          </Button>
-        </PopoverTrigger>
-        <PopoverContent
-          className="w-(--radix-popover-trigger-width) p-0"
-          side="bottom"
-          align="start"
-          avoidCollisions={false}
+      {isTouch ? (
+        <Dialog
+          open={isOpen}
+          // iOS only opens the keyboard for a field that gets the focus during the tap itself
+          onOpenChange={(open) => flushSync(() => setIsOpen(open))}
         >
-          <Command shouldFilter={false}>
-            <CommandInput
-              value={courseSearchQuery}
-              onValueChange={setCourseSearchQuery}
-              placeholder="Search course..."
-            />
-            <CommandList ref={commandListRef} onScroll={handleCourseScroll}>
-              {!isLoading && !isFetching && filteredAndDisplayedCourses.length === 0 && (
-                <CommandEmpty>
-                  {courseSearchQuery
-                    ? `No results found for "${courseSearchQuery}"`
-                    : "No courses found for this term."}
-                </CommandEmpty>
-              )}
-              {(isLoading || isFetching) && filteredAndDisplayedCourses.length === 0 && (
-                <div className="p-4 text-center text-sm text-muted-foreground">Loading...</div>
-              )}
-
-              <CommandGroup>
-                {filteredAndDisplayedCourses.map((courseCode) => (
-                  <CommandItem
-                    key={courseCode}
-                    value={courseCode}
-                    onSelect={handleCourseSelectInternal}
-                  >
-                    {courseCode}
-                    {/* Use selectedCourse from context */}
-                    {selectedCourse === courseCode && <Check className="ml-auto" />}
-                  </CommandItem>
-                ))}
-                {canLoadMoreCourses && (
-                  <CommandItem disabled className="justify-center text-xs text-muted-foreground">
-                    Scroll down to load more...
-                  </CommandItem>
-                )}
-              </CommandGroup>
-            </CommandList>
-          </Command>
-        </PopoverContent>
-      </Popover>
+          <DialogTrigger asChild>{button}</DialogTrigger>
+          {isOpen && <CourseSheet {...pickerProps} onClose={close} buttonRef={buttonRef} />}
+        </Dialog>
+      ) : (
+        <Popover open={isOpen} onOpenChange={setIsOpen}>
+          <PopoverTrigger asChild>{button}</PopoverTrigger>
+          <PopoverContent
+            className="w-(--radix-popover-trigger-width) p-0"
+            align="start"
+            collisionPadding={8}
+          >
+            <CoursePicker {...pickerProps} />
+          </PopoverContent>
+        </Popover>
+      )}
     </div>
   );
 };
