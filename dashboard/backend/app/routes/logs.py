@@ -1,11 +1,13 @@
 # dashboard/backend/app/routes/logs.py
 from app.config import LOG_FILE_PATH
 from app.utils.cache import ttl_cache
-from app.utils.log_stats import summarize_log
+from app.utils.log_stats import LogReader, LogStats
 from app.utils.log_tailer import tail_log
 from flask import Blueprint, Response, jsonify
 
 logs_bp = Blueprint("logs", __name__)
+
+log_reader = LogReader(LOG_FILE_PATH)
 
 
 @logs_bp.route("/api/logs/stream", methods=["GET"])
@@ -16,9 +18,9 @@ def api_logs_stream():
     return response
 
 
-@ttl_cache(ttl_seconds=15)
+@ttl_cache(ttl_seconds=10)
 def _stats_payload():
-    return summarize_log(LOG_FILE_PATH)
+    return log_reader.use(LogStats.traffic)
 
 
 @logs_bp.route("/api/logs/stats", methods=["GET"])
