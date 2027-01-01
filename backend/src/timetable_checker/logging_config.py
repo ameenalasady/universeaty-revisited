@@ -1,6 +1,7 @@
 import logging
 import logging.handlers
 import os
+import re
 import sys
 
 # --- Import Configuration First ---
@@ -13,6 +14,50 @@ from .config import (
     LOG_LEVEL,
     MAX_LOG_SIZE_BYTES,
 )
+
+# Far longer than any normal line. Longer ones lose their middle, as the dashboard reads
+# the start and the end of a message.
+MAX_LINE_LENGTH = 2000
+MAX_TRACEBACK_LENGTH = 20_000
+
+# Everything that str.splitlines() or a terminal could take for a line break, other
+# control characters, the characters that change the direction of text, and surrogates,
+# which can't be written as UTF-8
+UNSAFE_RE = re.compile(
+    r"[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069\ud800-\udfff]"
+)
+
+
+def _escape(text: str) -> str:
+    """Shows unsafe characters the way Python writes them, like \\n or \\x1b."""
+    return UNSAFE_RE.sub(lambda m: m[0].encode("unicode_escape").decode(), text)
+
+
+def _shorten(text: str, limit: int) -> str:
+    """Leaves out the middle of a text that is too long."""
+    if len(text) <= limit:
+        return text
+    end = limit // 4
+    left_out = len(text) - limit
+    return f"{text[: limit - end]}[... {left_out} characters ...]{text[-end:]}"
+
+
+class SafeFormatter(logging.Formatter):
+    """
+    Keeps every message on one line, so that text from visitors can't pass for other log
+    entries. Only tracebacks have more lines, and each of those starts with "| ".
+    """
+
+    def formatMessage(self, record):
+        return _escape(_shorten(super().formatMessage(record), MAX_LINE_LENGTH))
+
+    def format(self, record):
+        # The message has no line breaks left, so a traceback or stack follows the first
+        line, line_break, details = super().format(record).partition("\n")
+        if not line_break:
+            return line
+        details = _shorten(details, MAX_TRACEBACK_LENGTH)
+        return "\n".join([line, *(f"| {_escape(d)}" for d in details.split("\n"))])
 
 
 def setup_logging():
@@ -53,7 +98,7 @@ def setup_logging():
 
     root_logger.setLevel(LOG_LEVEL)
 
-    formatter = logging.Formatter(fmt=LOG_FORMAT, datefmt=LOG_DATE_FORMAT)
+    formatter = SafeFormatter(fmt=LOG_FORMAT, datefmt=LOG_DATE_FORMAT)
 
     # --- File Handler (Rotating) ---
     try:
