@@ -245,7 +245,7 @@ export const WatchDashboard: React.FC = () => {
                 isPhoneSession ? "sm:w-28" : "sm:w-19"
               )}
             >
-              {/* By phone this would need the terms of the Watch popup again */}
+              {/* A phone number is only taken in the Watch popup */}
               {!isPhoneSession && w.status !== "pending" && !isOldTerm(w.term_id) && (
                 <Button
                   variant="ghost"

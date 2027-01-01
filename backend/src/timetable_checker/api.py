@@ -341,7 +341,7 @@ def is_valid_email(email):
 def read_contacts(data, sms):
     """
     Reads whom a new watch is for from a request body: "email", and "phone" to text them
-    too. Sending "phone" means that the person agreed to the terms shown next to the field.
+    too. Sending "phone" means that the person entered it in the Watch popup to get texts.
 
     Returns the lowercase email address, the number in E.164 form or None, and what to
     tell a person whose number can't be used now. Their watch then only emails.

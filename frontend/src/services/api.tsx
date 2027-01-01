@@ -80,7 +80,7 @@ export interface CourseDetails {
 export interface WatchContacts {
   email?: string;
   /**
-   * Send only after showing the terms: it is recorded as the person's consent.
+   * Send only if the person entered it to get texts: it is recorded as their consent.
    * Empty if it was left out, undefined if it wasn't asked for.
    */
   phone?: string;

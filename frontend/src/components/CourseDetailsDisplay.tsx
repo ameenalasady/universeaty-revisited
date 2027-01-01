@@ -36,7 +36,12 @@ import { toast } from "sonner";
 import CourseDetailsEmptyState from "./CourseDetailsEmptyState";
 import DonationBanner from "./DonationBanner";
 
-export const CourseDetailsDisplay: React.FC = () => {
+interface CourseDetailsDisplayProps {
+  /** Opens the Manage page in place of this one */
+  onManage: () => void;
+}
+
+export const CourseDetailsDisplay: React.FC<CourseDetailsDisplayProps> = ({ onManage }) => {
   // --- State from Context ---
   const { selectedTerm, selectedCourse } = useCourseSelection();
 
@@ -448,6 +453,7 @@ export const CourseDetailsDisplay: React.FC = () => {
         textWatchLimit={dialogTexts.limit}
         offersTexts={dialogTexts.offered}
         onSubmit={handleWatchSubmit}
+        onManage={onManage}
         isPending={isBatchMode ? addBatchWatchMutation.isPending : addWatchMutation.isPending}
       />
     </>

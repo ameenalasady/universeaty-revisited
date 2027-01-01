@@ -31,16 +31,18 @@ interface ContactFieldProps extends React.ComponentProps<typeof Input> {
   icon: LucideIcon;
   /** Shown once the person has left the field */
   error?: string | false;
+  note?: string | false;
   /** Scrolls the focused input into view */
   reveal: () => void;
 }
 
-/** An input with its label, an error and, as children, a note. */
+/** An input with its label, an error, a note and, as children, a link. */
 const ContactField: React.FC<ContactFieldProps> = ({
   id,
   label,
   icon: Icon,
   error,
+  note,
   reveal,
   children,
   ...inputProps
@@ -49,7 +51,7 @@ const ContactField: React.FC<ContactFieldProps> = ({
   const shownError = wasLeft && error;
   // An error can push the input that was just tapped behind the buttons
   useLayoutEffect(reveal, [reveal, shownError]);
-  const noteId = shownError || children ? `${id}-note` : undefined;
+  const noteId = shownError || note ? `${id}-note` : undefined;
 
   return (
     <div className="grid grid-cols-1 gap-2 sm:grid-cols-4 sm:gap-x-4">
@@ -73,15 +75,18 @@ const ContactField: React.FC<ContactFieldProps> = ({
         />
       </div>
       {noteId && (
-        <div
-          id={noteId}
-          className="space-y-2 text-xs leading-relaxed text-muted-foreground sm:col-span-3 sm:col-start-2"
-        >
+        <div id={noteId} className="space-y-1 text-sm sm:col-span-3 sm:col-start-2">
           {shownError && (
-            <p role="alert" className="text-destructive">
+            <p role="alert" className="text-xs leading-relaxed text-destructive">
               {shownError}
             </p>
           )}
+          {note && <p className="text-balance">{note}</p>}
+        </div>
+      )}
+      {children && (
+        // The link's tall tap area reaches up over the note, so that it adds no gap
+        <div className={cn("flex sm:col-span-3 sm:col-start-2", note ? "-mt-5" : "-mt-2")}>
           {children}
         </div>
       )}
@@ -102,6 +107,8 @@ interface WatchSectionDialogProps {
   /** Whether to ask for a phone number too */
   offersTexts: boolean;
   onSubmit: (contacts: WatchContacts) => void;
+  /** Opens the Manage page in place of this one */
+  onManage: () => void;
   isPending: boolean;
 }
 
@@ -116,6 +123,7 @@ export const WatchSectionDialog: React.FC<WatchSectionDialogProps> = ({
   textWatchLimit,
   offersTexts,
   onSubmit,
+  onManage,
   isPending,
 }) => {
   const [email, setEmail] = useState("");
@@ -177,8 +185,29 @@ export const WatchSectionDialog: React.FC<WatchSectionDialogProps> = ({
     onSubmit(contacts);
   };
 
+  const handleManageClick = (e: React.MouseEvent) => {
+    // Let the browser open a new tab or window
+    if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+    e.preventDefault();
+    // Leaving now would hide whether the watch was added
+    if (!isPending) onManage();
+  };
+
   if (!isOpen) return null;
   if (!isBatch && !section) return null;
+
+  const textLimit = `${textWatchLimit} active ${textWatchLimit === 1 ? "watch" : "watches"} with texts`;
+  const manageLink = (
+    <a
+      href="?view=manage"
+      onClick={handleManageClick}
+      aria-disabled={isPending}
+      // The scroll margin keeps it clear of the pinned buttons when it is tabbed to
+      className="inline-flex h-11 scroll-mb-34 items-end rounded-sm pb-2 text-sm font-medium underline underline-offset-4 outline-none hover:no-underline focus-visible:ring-2 focus-visible:ring-ring/50 aria-disabled:opacity-50 sm:scroll-mb-20"
+    >
+      Manage your watches
+    </a>
+  );
 
   return (
     <Dialog open={isOpen} onOpenChange={onOpenChange}>
@@ -223,25 +252,13 @@ export const WatchSectionDialog: React.FC<WatchSectionDialogProps> = ({
           <DialogHeader>
             <DialogTitle>Watch {isBatch ? "All Closed Sections" : "Course Section"}</DialogTitle>
             <DialogDescription>
-              {isBatch ? (
-                <>
-                  Get notified{!offersTexts && " via email"} when a seat opens in{" "}
-                  <span className="font-semibold">
-                    ANY of the {sections.length} closed sections
-                  </span>{" "}
-                  in <span className="font-semibold">{courseCode}</span> for the{" "}
-                  <span className="font-semibold">{termName}</span> term.
-                </>
-              ) : (
-                <>
-                  Get notified{!offersTexts && " via email"} when a seat opens in{" "}
-                  <span className="font-semibold">
-                    {courseCode} {section?.block_type} {section?.section} ({section?.key})
-                  </span>{" "}
-                  for the <span className="font-semibold">{termName}</span> term.
-                </>
-              )}
-              {offersTexts && " Enter your email, your phone number or both."}
+              {isBatch &&
+                `${sections.length} closed ${sections.length === 1 ? "section" : "sections"} of `}
+              <span className="font-semibold">
+                {courseCode}
+                {!isBatch && ` ${section?.block_type} ${section?.section}`}
+              </span>
+              , {termName}
             </DialogDescription>
           </DialogHeader>
           <div className="grid gap-4 pt-4">
@@ -258,37 +275,33 @@ export const WatchSectionDialog: React.FC<WatchSectionDialogProps> = ({
               required={!offersTexts}
               aria-label="Email address for notification"
               disabled={isPending}
-            />
+              note={
+                !offersTexts &&
+                textWatchLimit > 0 &&
+                `Email only, because you can have just ${textLimit}.`
+              }
+            >
+              {!offersTexts && manageLink}
+            </ContactField>
             {offersTexts && (
               <ContactField
                 id="phone"
                 type="tel"
                 autoComplete="tel"
-                label="Phone"
+                label="Or phone"
                 icon={Phone}
                 placeholder="905 555 0123"
                 value={phone}
                 onChange={(e) => setPhone(e.target.value)}
                 reveal={revealInput}
                 error={isPhoneWrong && "Enter a Canadian mobile number with its area code."}
-                aria-label="Canadian mobile number for texts"
+                aria-label="Canadian mobile number for texts, with or without an email address"
                 disabled={isPending}
+                note={`You can have ${textLimit}.`}
               >
-                <p>
-                  Canadian mobiles only, for up to {textWatchLimit} active watches. Free a place on
-                  the Manage page. By entering one, you agree to get texts about seats you watch, at
-                  any hour. Message and data rates may apply. Reply STOP to end.
-                </p>
+                {manageLink}
               </ContactField>
             )}
-            <p className="text-xs leading-relaxed text-muted-foreground">
-              {offersTexts
-                ? "Texts stop when our credit runs out, so add your email too. "
-                : textWatchLimit > 0 &&
-                  `Texts are only for up to ${textWatchLimit} sections at a time. `}
-              {offersTexts ? "Email alerts" : "Alerts"} can land in your spam folder. If you find
-              one there, mark it as &ldquo;Not spam&rdquo;.
-            </p>
           </div>
           <DialogFooter
             ref={footerRef}
