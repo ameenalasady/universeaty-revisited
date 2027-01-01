@@ -7,7 +7,7 @@ import {
   getCourseStats,
   getSectionHistory,
   getTermbundle,
-  getTextWatchLimit,
+  getTextOptions,
   Term,
   CourseDetails,
   WatchRequestPayload,
@@ -17,6 +17,7 @@ import {
   CourseStatsResponse,
   SectionHistoryResponse,
   TermbundleData,
+  TextOptions,
   addBatchWatchRequest,
   ApiError,
 } from "@/services/api";
@@ -111,12 +112,13 @@ export const useSectionHistory = (
   });
 };
 
-export const useTextWatchLimit = () => {
-  return useQuery<number, Error>({
-    queryKey: ["textWatchLimit"],
-    queryFn: getTextWatchLimit,
+/** What can be done with a phone number. Until it is known, only email is offered. */
+export const useTextOptions = () => {
+  return useQuery<TextOptions, Error>({
+    queryKey: ["textOptions"],
+    queryFn: getTextOptions,
     staleTime: 1000 * 60 * 1,
-    retry: false, // Until it is known, only email is offered
+    retry: false,
   });
 };
 

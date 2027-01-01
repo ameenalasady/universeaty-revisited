@@ -3,6 +3,7 @@ Tests for text message alerts. Twilio is a fake server on localhost; the tests' 
 file makes the real one unreachable.
 """
 
+import hashlib
 import json
 import logging
 import re
@@ -18,12 +19,17 @@ from urllib.parse import parse_qs
 import jwt
 import pytest
 
-from timetable_checker import api, email_utils, sms_storage, twilio_api
-from timetable_checker.alert_links import create_stop_token
+from timetable_checker import api, email_utils, sms_alerts, sms_storage, twilio_api
+from timetable_checker.alert_links import address_id, create_stop_token
 from timetable_checker.exceptions import PhoneWatchLimitError
 from timetable_checker.phone_numbers import normalize_canadian_number
 from timetable_checker.request_storage import RequestStorage
-from timetable_checker.sms_alerts import MAX_TEXT_LENGTH, SmsAlerts, build_alert_text
+from timetable_checker.sms_alerts import (
+    MAX_TEXT_LENGTH,
+    SmsAlerts,
+    build_alert_text,
+    build_code_text,
+)
 from timetable_checker.sms_settings import load_sms_settings
 from timetable_checker.sms_storage import Balance, Refusal
 
@@ -152,6 +158,7 @@ def test_settings_defaults():
     assert settings.min_balance == 1_000_000
     assert (settings.daily_limit, settings.total_limit) == (3, 15)
     assert (settings.daily_limit_all, settings.watch_limit) == (100, 2)
+    assert (settings.sign_in_limit, settings.sign_in_limit_all) == (3, 30)
     assert ENV["TWILIO_API_KEY_SECRET"] not in repr(settings)
 
 
@@ -174,6 +181,8 @@ def test_not_set_up_is_not_a_problem():
         {"SMS_TOTAL_LIMIT": "1.5"},
         {"SMS_DAILY_LIMIT_ALL": "many"},
         {"SMS_WATCH_LIMIT": "-2"},
+        {"SMS_SIGN_IN_LIMIT": "three"},
+        {"SMS_SIGN_IN_LIMIT_ALL": "-1"},
     ],
 )
 def test_wrong_settings_turn_texts_off(change):
@@ -469,7 +478,7 @@ def test_available(http):
     response = http.get("/sms")
     assert (response.status_code, response.json) == (
         200,
-        {"available": True, "watch_limit": 100},
+        {"available": True, "watch_limit": 100, "sign_in": True},
     )
     assert response.headers["Cache-Control"] == "public, max-age=60"
 
@@ -545,20 +554,43 @@ def test_third_watch_with_a_number(two_each):
 
 
 def test_all_sections_with_a_number(two_each):
-    response = ask_for_all(two_each, phone=PHONE)
-    assert response.status_code == 400
-    assert "2 active watches at a time" in response.json["error"]
-    assert not saved(api.client)
+    """All of them or none, also when there is an email address."""
+    for contacts in ({"phone": PHONE}, {"phone": PHONE, "email": STUDENT}):
+        response = ask_for_all(two_each, **contacts)
+        assert response.status_code == 400
+        assert response.json["error"] == (
+            "Texts cover up to 2 active watches at a time. "
+            "Leave out the number to watch all sections by email."
+        )
+        assert not saved(api.client)
 
     assert ask_for_all(two_each, FULL[:2], phone=PHONE).status_code == 201
-    response = ask_for_all(two_each, email=STUDENT, phone=OTHER_PHONE)
-    assert response.status_code == 201
-    assert "so 1 of them will alert by email only" in response.json["message"]
-    assert saved(api.client)[2:] == [
-        (STUDENT, OTHER_PHONE, "pending"),
-        (STUDENT, OTHER_PHONE, "pending"),
-        (STUDENT, None, "pending"),
-    ]
+    assert ask_for_all(two_each, email=STUDENT).status_code == 201
+    assert saved(api.client)[2:] == [(STUDENT, None, "pending")] * 3
+
+
+def test_all_sections_with_too_few_places_left(two_each):
+    ask(two_each, "C01", phone=PHONE)
+    for sections, status in [
+        (["C02", "C03"], 400),
+        (["C02", OPEN], 201),  # an open section isn't watched, so it needs no place
+        (["C03", OPEN], 400),
+    ]:
+        before = len(saved(api.client))
+        response = ask_for_all(two_each, sections, email=STUDENT, phone=PHONE)
+        assert response.status_code == status
+        assert len(saved(api.client)) == before + (status == 201)
+
+
+def test_all_sections_when_some_have_the_number_already(two_each):
+    for section in ("C01", "C02"):
+        ask(two_each, section, email=STUDENT, phone=PHONE)
+    before = rows(api.client)
+    response = ask_for_all(two_each, FULL[:2], email=STUDENT, phone=PHONE)
+    assert response.status_code == 201 and response.json["request_ids"] == []
+    response = ask_for_all(two_each, email=STUDENT, phone=PHONE)
+    assert response.status_code == 400
+    assert rows(api.client) == before
 
 
 def test_same_section_counts_once(two_each):
@@ -736,6 +768,591 @@ def test_cancelling_deletes_the_number(http, how):
         sign_in(http)
         http.delete("/user/watches/1")
     assert saved(api.client) == [(STUDENT, None, "cancelled")]
+
+
+# --- Signing in by phone ---
+
+SAME_ANSWER = "If this number has watches, we've sent it a code."
+
+
+@pytest.fixture(autouse=True)
+def no_code_delay(monkeypatch):
+    monkeypatch.setattr(sms_alerts, "CODE_DELAY_SECONDS", 0)
+
+
+def finish_codes():
+    for thread in threading.enumerate():
+        if thread.name == "SmsCode":
+            thread.join(timeout=10)
+            assert not thread.is_alive()
+
+
+def ask_for_code(http, phone=TYPED):
+    response = http.post("/auth/request", json={"phone": phone})
+    finish_codes()
+    return response
+
+
+def code_in(text):
+    [code] = re.findall(r"[0-9]{6}", text["Body"])
+    return code
+
+
+def wrong(code):
+    return f"{(int(code) + 1) % 10**6:06}"
+
+
+def verify(http, code, phone=TYPED):
+    return http.post("/auth/verify", json={"phone": phone, "token": code})
+
+
+def sign_in_by_phone(http, twilio, phone=PHONE):
+    """The whole way, with a real code."""
+    http.delete_cookie("session")
+    assert ask_for_code(http, phone).status_code == 200
+    assert twilio.texts[-1]["To"] == phone
+    assert verify(http, code_in(twilio.texts[-1]), phone).status_code == 200
+
+
+def kinds(client):
+    with closing(sqlite3.connect(client.db_path)) as conn:
+        return conn.execute("SELECT kind, cost FROM sms_sends ORDER BY id").fetchall()
+
+
+def own(http):
+    """The caller's watches: section, status and whether there is an email address."""
+    return [
+        (w["section_display"][4:], w["status"], w["has_email"])
+        for w in sorted(http.get("/user/watches").json, key=lambda w: w["id"])
+    ]
+
+
+def test_sign_in_by_phone(http, twilio):
+    ask(http, phone=PHONE)
+    response = ask_for_code(http)
+    assert (response.status_code, response.json) == (200, {"message": SAME_ANSWER})
+    [text] = twilio.texts
+    assert text["To"] == PHONE
+    code = code_in(text)
+    stored = whole_database(api.client.db_path)
+    # A plain hash of six digits would be as good as the code itself
+    for readable in (code, hashlib.sha256(code.encode()).hexdigest()):
+        assert readable not in stored
+
+    assert http.get("/user/watches").status_code == 401
+    response = verify(http, f" {code[:3]} {code[3:]} ")
+    assert response.status_code == 200
+    by_phone = response.headers["Set-Cookie"]
+    for part in ("HttpOnly", "Secure", "SameSite=Strict", "Max-Age=86400"):
+        assert part in by_phone
+    assert http.get("/auth/status").json == {"phone_digits": "23"}
+    assert own(http) == [("C01", "pending", False)]
+    assert kinds(api.client) == [("code", 20_000)]
+
+    http.post("/auth/logout")
+    assert http.get("/auth/status").status_code == 401
+    assert verify(http, code).status_code == 401  # works once
+
+
+def test_text_with_a_code_is_one_segment():
+    text = build_code_text("012345")
+    assert len(text) <= MAX_TEXT_LENGTH and text.startswith("Universeaty: 012345 ")
+    assert GSM.fullmatch(text)
+
+
+def test_wrong_codes(http, twilio):
+    ask(http, phone=PHONE)
+    ask(http, phone=OTHER_PHONE)
+    ask_for_code(http)
+    code = code_in(twilio.texts[0])
+    for attempt in (wrong(code), code[:5], code + "0", "", None, 5, [code], "ABC-DEF"):
+        response = verify(http, attempt)
+        assert response.status_code == 401
+        assert response.json == {"error": "This code is wrong or has expired."}
+    for phone in (OTHER_PHONE, "212 555 0123", "", None, [PHONE], {"a": 1}):
+        assert verify(http, code, phone).status_code == 401
+    assert not http.get_cookie("session")
+    assert verify(http, code).status_code == 200
+
+
+def test_expired_code(http, twilio):
+    ask(http, phone=PHONE)
+    with patch.object(sms_storage, "AUTH_TOKEN_EXPIRY_MINUTES", 0):
+        ask_for_code(http)
+    assert verify(http, code_in(twilio.texts[0])).status_code == 401
+
+
+def test_tries_are_limited_per_number(limited, twilio, caplog):
+    """Whichever addresses they come from, and whether or not there is a code."""
+    caplog.set_level(logging.DEBUG)
+    ask(limited, phone=PHONE)
+    ask_for_code(limited)
+    code = code_in(twilio.texts[0])
+    answers = []
+    for phone in (PHONE, OTHER_PHONE):
+        answers.append([])
+        for i in range(6):
+            limited.environ_base["REMOTE_ADDR"] = f"10.0.1.{i}"
+            typed = phone if i % 2 else phone[2:]
+            response = verify(limited, wrong(code), typed)
+            answers[-1].append((response.status_code, response.json))
+    assert answers[0] == answers[1]
+    assert [status for status, _ in answers[0]] == [401] * 5 + [429]
+    assert "Too many tries for this number" in answers[0][-1][1]["error"]
+    assert verify(limited, code).status_code == 429  # even the right one
+    assert "4165550123" not in caplog.text
+
+
+def test_requests_are_limited_per_ip(limited, twilio):
+    ask(limited, phone=PHONE)
+    statuses = [
+        limited.post("/auth/request", json=body).status_code
+        for body in [{"phone": PHONE}, {"phone": OTHER_PHONE}] * 3
+    ]
+    assert statuses == [200] * 5 + [429]
+    finish_codes()
+    assert {text["To"] for text in twilio.texts} == {PHONE}
+
+
+@pytest.mark.parametrize("phone", ["212 555 0123", "nope", "", None, 4165550123, []])
+def test_code_for_something_else_than_a_canadian_number(http, twilio, phone):
+    response = ask_for_code(http, phone)
+    assert response.status_code == 400
+    assert "Canadian mobile number" in response.json["error"]
+    assert not twilio.texts
+
+
+def test_number_without_watches_gets_no_text(http, twilio):
+    ask(http, email=STUDENT, phone=OTHER_PHONE)
+    response = ask_for_code(http)
+    assert (response.status_code, response.json) == (200, {"message": SAME_ANSWER})
+    assert not twilio.texts
+    assert kinds(api.client) == []
+
+
+def test_answer_does_not_wait_for_the_text(http, twilio):
+    """The time it takes would tell which numbers have watches."""
+    ask(http, phone=PHONE)
+    twilio.delay = 0.5
+    start = time.monotonic()
+    assert http.post("/auth/request", json={"phone": PHONE}).status_code == 200
+    assert time.monotonic() - start < 0.3
+    finish_codes()
+    assert len(twilio.texts) == 1
+
+
+@pytest.mark.parametrize("status", ["notified", "error", "cancelled"])
+def test_number_with_only_past_watches_gets_a_code(http, twilio, status):
+    """Once the number is deleted, a watch with only a number is known by its hash."""
+    ask(http, phone=PHONE)
+    set_rows(api.client, status=status, phone=None)
+    sign_in_by_phone(http, twilio)
+    assert own(http) == [("C01", status, False)]
+
+
+# Limits on codes
+
+
+def test_codes_per_number(http, twilio):
+    ask(http, phone=PHONE)
+    ask(http, phone=OTHER_PHONE)
+    answers = [ask_for_code(http) for _ in range(5)]
+    assert {(a.status_code, a.json["message"]) for a in answers} == {(200, SAME_ANSWER)}
+    assert len(twilio.texts) == 3
+    assert verify(http, code_in(twilio.texts[0])).status_code == 200
+    ask_for_code(http, OTHER_PHONE)
+    assert len(twilio.texts) == 4
+
+    with closing(sqlite3.connect(api.client.db_path)) as conn, conn:
+        conn.execute("UPDATE sms_sends SET sent_at = sent_at - 86401")
+    ask_for_code(http)
+    assert len(twilio.texts) == 5
+
+
+@pytest.mark.parametrize(
+    "limits", [{"SMS_SIGN_IN_LIMIT_ALL": "2"}, {"SMS_SIGN_IN_LIMIT": "0"}]
+)
+def test_codes_for_everyone(http, twilio, limits):
+    api.client.sms = make_sms(api.client.db_path, **limits)
+    numbers = [f"+1416555010{i}" for i in range(3)]
+    for number in numbers:
+        ask(http, phone=number)
+    allowed = 2 if "SMS_SIGN_IN_LIMIT_ALL" in limits else 0
+    for i, number in enumerate(numbers):
+        assert http.get("/sms").json["sign_in"] is (i < allowed)
+        response = ask_for_code(http, number)
+        assert response.status_code == (200 if i < allowed else 503)
+    assert len(twilio.texts) == allowed
+    # The same for a number without watches, and watches can still have a number
+    assert ask_for_code(http, "416 555 0177").json == response.json
+    assert http.get("/sms").json["available"] is True
+
+
+def test_codes_and_alerts_have_separate_limits(http, twilio):
+    ask(http, phone=PHONE)
+    sms = api.client.sms
+    for _ in range(3):
+        ask_for_code(http)
+    assert sms.refusal(PHONE, sms_storage.CODE) is Refusal.DAILY_LIMIT
+    assert sms.refusal(PHONE) is None
+    for _ in range(3):
+        assert isinstance(
+            sms._storage.reserve(PHONE, [], sms._settings, sms._balance), int
+        )
+    assert sms.refusal(PHONE) is Refusal.DAILY_LIMIT
+
+    ask(http, phone=OTHER_PHONE)
+    spend(api.client, OTHER_PHONE, 15, age=60)
+    assert sms.refusal(OTHER_PHONE) is Refusal.TOTAL_LIMIT
+    sign_in_by_phone(http, twilio, OTHER_PHONE)
+    assert sms._storage.spent() == (3 + 3 + 15 + 1) * 20_000
+
+
+def test_limits_for_everyone_are_separate_too(http):
+    limits = {"SMS_DAILY_LIMIT_ALL": "1", "SMS_SIGN_IN_LIMIT_ALL": "1"}
+    sms = api.client.sms = make_sms(api.client.db_path, **limits)
+    ask(http, phone=PHONE)
+    ask_for_code(http)
+    assert sms.refusal(kind=sms_storage.CODE) is Refusal.DAILY_LIMIT_ALL
+    assert sms.refusal(OTHER_PHONE) is None
+    with closing(sqlite3.connect(api.client.db_path)) as conn, conn:
+        conn.execute("UPDATE sms_sends SET kind = 'alert'")
+    assert sms.refusal(kind=sms_storage.CODE) is None
+    assert sms.refusal(OTHER_PHONE) is Refusal.DAILY_LIMIT_ALL
+
+
+def test_codes_and_alerts_share_the_budget(http, twilio):
+    api.client.sms = make_sms(api.client.db_path, SMS_BUDGET_DOLLARS="0.05")
+    ask(http, phone=PHONE)
+    spend(api.client, OTHER_PHONE, 1)
+    assert ask_for_code(http).status_code == 200
+    assert ask_for_code(http).status_code == 503
+    assert len(twilio.texts) == 1
+    assert api.client.sms.refusal() is Refusal.USED_UP
+
+
+@pytest.mark.parametrize(
+    ("limits", "balance", "same_number", "expected"),
+    [
+        ({}, "50", True, 3),
+        ({"SMS_SIGN_IN_LIMIT_ALL": "4"}, "50", False, 4),
+        ({"SMS_BUDGET_DOLLARS": "0.10"}, "50", False, 5),
+        ({}, "1.05", False, 2),
+    ],
+)
+def test_many_threads_compete_for_the_last_codes(
+    http, twilio, limits, balance, same_number, expected
+):
+    twilio.set_balance(balance)
+    twilio.delay = 0.05
+    instances = [make_sms(api.client.db_path, **limits) for _ in range(2)]
+    numbers = [PHONE if same_number else f"+14165550{i + 100}" for i in range(20)]
+    for number in set(numbers):
+        ask(http, phone=number)
+    for i, number in enumerate(numbers):
+        instances[i % 2].send_code(number)
+    finish_codes()
+    assert len(twilio.texts) == expected
+    assert sum(ledger(api.client)) == expected * 20_000
+    # Only codes that were sent can be used
+    assert whole_database(api.client.db_path).count('INSERT INTO "auth_tokens"') == (
+        expected
+    )
+
+
+@pytest.mark.parametrize("stop", UNAVAILABLE)
+def test_sign_in_while_texts_are_unavailable(http, twilio, stop):
+    ask(http, FULL[0], phone=PHONE)
+    ask(http, FULL[1], phone=PHONE, email=STUDENT)
+    sign_in_by_phone(http, twilio)
+    stop(api.client, twilio)
+    assert http.get("/sms").json["sign_in"] is False
+    answers = [ask_for_code(http, phone) for phone in (PHONE, OTHER_PHONE)]
+    for answer in answers:
+        assert answer.status_code == 503
+        assert "Use your email address" in answer.json["error"]
+    assert len(twilio.texts) == 1
+
+    # Someone who is signed in already can go on
+    assert own(http) == [("C01", "pending", False), ("C02", "pending", True)]
+    assert http.delete("/user/watches/1").status_code == 200
+    assert http.delete("/user/sms").status_code == 200
+    assert saved(api.client) == [(None, None, "cancelled"), (STUDENT, None, "pending")]
+
+
+# Answers from Twilio to a code
+
+
+@pytest.mark.parametrize(
+    ("code", "ended"), [(21610, "cancelled"), (21614, "error"), (21211, "error")]
+)
+def test_code_for_a_number_that_twilio_refuses(http, twilio, code, ended):
+    ask(http, FULL[0], phone=PHONE)
+    ask(http, FULL[1], phone=PHONE, email=STUDENT)
+    twilio.refuse(code)
+    answers = [ask_for_code(http) for _ in range(6)]
+    assert {(a.status_code, a.json["message"]) for a in answers} == {(200, SAME_ANSWER)}
+    assert saved(api.client) == [(None, None, ended), (STUDENT, None, "pending")]
+    assert PHONE not in whole_database(api.client.db_path)
+    # Twilio isn't asked again and again, and nothing is spent
+    assert len(twilio.texts) == 3
+    assert ledger(api.client) == [0, 0, 0]
+    assert http.get("/sms").json["sign_in"] is True
+
+
+def test_codes_that_do_not_arrive_end_no_watches(http, twilio):
+    """A stranger can ask for codes while the phone is off."""
+    ask(http, phone=PHONE)
+    twilio.message_reply = (200, {"status": "undelivered", "error_code": 30003})
+    for _ in range(3):
+        ask_for_code(http)
+    twilio.refuse(99999)
+    api.client.sms._send_code(PHONE)
+    assert api.client.sms._storage.last_text(PHONE) == (0, None)
+    assert saved(api.client) == [(None, PHONE, "pending_text")]
+
+
+@pytest.mark.parametrize("reply", [(None, None), (500, {})])
+def test_lost_answer_to_a_code(http, twilio, reply):
+    """It may have arrived, so it is paid for, works, and isn't sent again."""
+    ask(http, phone=PHONE)
+    twilio.send_reply = reply
+    assert ask_for_code(http).json == {"message": SAME_ANSWER}
+    assert len(twilio.texts) == 1
+    assert ledger(api.client) == [20_000]
+    assert verify(http, code_in(twilio.texts[0])).status_code == 200
+
+
+def test_account_problem_with_a_code(http, twilio):
+    ask(http, phone=PHONE)
+    twilio.refuse(20003, 401)
+    assert ask_for_code(http).status_code == 200
+    assert ask_for_code(http).status_code == 503
+    assert len(twilio.texts) == 1
+    assert ledger(api.client) == [0]
+    assert saved(api.client) == [(None, PHONE, "pending_text")]
+
+
+def test_slow_code_does_not_hold_up_alerts(http, twilio):
+    ask(http, phone=PHONE)
+    request_id = watch(api.client, None, COURSE, OPEN, phone=OTHER_PHONE)
+    twilio.delay = 0.5
+    assert http.post("/auth/request", json={"phone": PHONE}).status_code == 200
+    while not twilio.texts:
+        time.sleep(0.01)
+    twilio.delay = 0
+    start = time.monotonic()
+    run_cycle(api.client)
+    assert time.monotonic() - start < 0.4
+    assert statuses(api.client)[request_id] == "notified"
+    finish_codes()
+
+
+# What someone who signed in by phone can do
+
+
+@pytest.fixture
+def mine(two_each, twilio):
+    """Signed in as PHONE, which has one watch with an email and one without."""
+    ask(two_each, "C01", phone=PHONE)
+    ask(two_each, "C02", phone=PHONE, email=STUDENT)
+    ask(two_each, "C01", phone=OTHER_PHONE)
+    ask(two_each, "C03", phone=OTHER_PHONE, email=OTHER)
+    ask(two_each, "C03", email=STUDENT)
+    sign_in_by_phone(two_each, twilio)
+    return two_each
+
+
+OTHERS = [
+    (None, OTHER_PHONE, "pending_text"),
+    (OTHER, OTHER_PHONE, "pending"),
+    (STUDENT, None, "pending"),
+]
+
+
+def test_phone_session_sees_its_own_watches(mine):
+    response = mine.get("/user/watches")
+    assert own(mine) == [("C01", "pending", False), ("C02", "pending", True)]
+    assert {w["phone_digits"] for w in response.json} == {"23"}
+    for secret in (STUDENT, "example.com", "@", "555", address_id(PHONE), "phone:"):
+        assert secret not in response.text
+    assert mine.get("/auth/status").text.count("55") == 0
+
+
+def test_phone_session_cancels_a_watch_without_an_email(mine):
+    assert mine.delete("/user/watches/1").status_code == 200
+    assert saved(api.client) == [
+        (None, None, "cancelled"),
+        (STUDENT, PHONE, "pending"),
+        *OTHERS,
+    ]
+    assert own(mine) == [("C01", "cancelled", False), ("C02", "pending", True)]
+    # The place is free at once
+    assert ask(mine, "C03", phone=PHONE).status_code == 201
+
+
+def test_phone_session_only_stops_texts_of_a_watch_with_an_email(mine):
+    for status in (200, 404, 404):
+        assert mine.delete("/user/watches/2").status_code == status
+        assert saved(api.client) == [
+            (None, PHONE, "pending_text"),
+            (STUDENT, None, "pending"),
+            *OTHERS,
+        ]
+    assert own(mine) == [("C01", "pending", False)]
+    assert ask(mine, "C03", phone=PHONE).status_code == 201
+
+
+def test_phone_session_stops_all_texts(mine):
+    assert mine.delete("/user/sms").status_code == 200
+    assert saved(api.client) == [
+        (None, None, "cancelled"),
+        (STUDENT, None, "pending"),
+        *OTHERS,
+    ]
+    assert own(mine) == [("C01", "cancelled", False)]
+    assert PHONE not in whole_database(api.client.db_path)
+    assert ask_for_all(mine, FULL[1:], phone=PHONE).status_code == 201
+
+
+def test_phone_session_and_watches_that_are_over(mine):
+    """The number stays on a watch for a while after the alert."""
+    set_rows(api.client, status="notified")
+    assert own(mine) == [("C01", "notified", False), ("C02", "notified", True)]
+    assert {w["phone_digits"] for w in mine.get("/user/watches").json} == {None}
+    assert mine.delete("/user/sms").status_code == 200
+    assert [s for _, _, s in saved(api.client)] == ["notified"] * 5
+    assert own(mine) == [("C01", "notified", False)]
+
+
+@pytest.mark.parametrize("request_id", [3, 4, 5, 99])
+def test_phone_session_cannot_touch_other_watches(mine, request_id):
+    before = rows(api.client)
+    assert mine.delete(f"/user/watches/{request_id}").status_code == 404
+    assert rows(api.client) == before
+
+
+def test_email_session_cannot_touch_watches_without_an_email(mine):
+    """Not even those with the same number, and nothing changes for it."""
+    sign_in(mine)
+    assert mine.get("/auth/status").json == {"email": STUDENT}
+    watches = mine.get("/user/watches").json
+    assert sorted(w["id"] for w in watches) == [2, 5]
+    assert set(watches[0]) == {
+        *("id", "term_id", "course_code", "section_key", "section_display"),
+        *("status", "created_at", "notified_at", "phone_digits"),
+    }
+    before = rows(api.client)
+    for request_id in (1, 3, 4):
+        assert mine.delete(f"/user/watches/{request_id}").status_code == 404
+    assert rows(api.client) == before
+    assert mine.delete("/user/sms").status_code == 200
+    assert saved(api.client) == [
+        (None, PHONE, "pending_text"),
+        (STUDENT, None, "pending"),
+        *OTHERS,
+    ]
+    assert mine.delete("/user/watches/2").status_code == 200
+    assert saved(api.client)[1] == (STUDENT, None, "cancelled")
+
+
+def test_two_numbers_and_two_addresses_are_separate(mine, twilio):
+    sign_in_by_phone(mine, twilio, OTHER_PHONE)
+    assert own(mine) == [("C01", "pending", False), ("C03", "pending", True)]
+    assert mine.delete("/user/sms").status_code == 200
+    sign_in(mine, OTHER)
+    assert [w["id"] for w in mine.get("/user/watches").json] == [4]
+    assert mine.delete("/user/watches/2").status_code == 404
+    assert saved(api.client)[:2] == [
+        (None, PHONE, "pending_text"),
+        (STUDENT, PHONE, "pending"),
+    ]
+
+
+PERSON = RequestStorage.phone_person(PHONE)
+
+
+@pytest.mark.parametrize(
+    "claims",
+    [
+        {"sub": PERSON},
+        {"sub": PHONE},
+        {"phone": PHONE},
+        {"sub": STUDENT, "phone": PHONE},
+        {"sub": STUDENT, "phone": ""},
+        {"sub": PERSON, "phone": OTHER_PHONE},
+        {"sub": RequestStorage.phone_person(""), "phone": None},
+        {},
+    ],
+)
+def test_sessions_that_are_neither(mine, claims):
+    token = jwt.encode({**claims, "exp": 4102444800}, api.JWT_SECRET_KEY, "HS256")
+    mine.set_cookie("session", token)
+    before = rows(api.client)
+    for method, path in [
+        ("GET", "/auth/status"),
+        ("GET", "/user/watches"),
+        ("DELETE", "/user/watches/1"),
+        ("DELETE", "/user/sms"),
+    ]:
+        assert mine.open(path, method=method).status_code == 401
+    assert rows(api.client) == before
+
+
+def test_code_for_a_number_does_not_work_as_an_email(http, twilio):
+    ask(http, phone=PHONE)
+    ask_for_code(http)
+    code = code_in(twilio.texts[0])
+    for email in (PERSON, PHONE, PHONE[2:], f"{PERSON}@example.com"):
+        for token in (code, f"{code[:3]}-{code[3:]}"):
+            response = http.post("/auth/verify", json={"email": email, "token": token})
+            assert response.status_code == 401
+        if "@" not in email or ":" in email:
+            response = http.post("/auth/request", json={"email": email})
+            assert response.status_code == 400
+    # And the code for an address doesn't work for a number
+    api.client.storage.create_auth_token(STUDENT, "123-456", 15)
+    body = {"phone": PHONE, "email": STUDENT, "token": "123-456"}
+    assert http.post("/auth/verify", json=body).status_code == 401
+    assert http.post("/auth/verify", json=body | {"phone": ""}).status_code == 401
+
+
+def test_sign_in_by_email_is_the_same(http, twilio):
+    sent = []
+    with patch.object(email_utils, "send_auth_email", lambda *args: sent.append(args)):
+        response = http.post("/auth/request", json={"email": f" {STUDENT.upper()} "})
+        assert response.json == {"message": "Auth code sent."}
+        for _ in range(100):
+            if sent:
+                break
+            time.sleep(0.01)
+    [(email, code, _)] = sent
+    assert email == STUDENT and re.fullmatch(r"[A-Z0-9]{3}-[A-Z0-9]{3}", code)
+    body = {"email": STUDENT, "token": code.replace("-", "").lower()}
+    assert http.post("/auth/verify", json=body).status_code == 200
+    assert http.get("/auth/status").json == {"email": STUDENT}
+    assert http.post("/auth/verify", json=body).status_code == 401
+    assert not twilio.texts
+
+
+def test_sign_in_logs_have_no_numbers_or_codes(http, twilio, caplog):
+    caplog.set_level(logging.DEBUG)
+    ask(http, FULL[0], phone=PHONE)
+    ask(http, FULL[1], phone=PHONE, email=STUDENT)
+    sign_in_by_phone(http, twilio)
+    code = code_in(twilio.texts[0])
+    http.get("/user/watches")
+    http.delete("/user/watches/1")
+    verify(http, wrong(code))
+    ask_for_code(http, OTHER_PHONE)
+    http.post("/auth/request", json={"email": TYPED})
+    http.post("/auth/request", json={"phone": "212 555 0144"})
+    twilio.refuse(21610)
+    ask_for_code(http)
+    assert "Code to ***23: ACCEPTED." in caplog.text
+    lines = re.sub(r"(?<=\d)[ )-]+(?=\d)", "", caplog.text)
+    for secret in ("4165550123", "9055550199", "2125550144", code, wrong(code)):
+        assert secret not in lines
 
 
 # --- Alerts ---

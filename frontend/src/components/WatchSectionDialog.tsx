@@ -14,6 +14,7 @@ import { Label } from "@/components/ui/label";
 import { Loader2, LucideIcon, Mail, Eye, Phone, XCircle } from "lucide-react";
 import { useMediaQuery } from "@/hooks/useMediaQuery";
 import { useVisibleViewport } from "@/hooks/useVisibleViewport";
+import { isValidEmail, isValidPhone } from "@/lib/contacts";
 import { cn } from "@/lib/utils";
 import { CourseDetailsSection, WatchContacts } from "@/services/api";
 
@@ -23,10 +24,6 @@ const MIN_PINNED_HEIGHT_SHEET = 220;
 const MIN_PINNED_HEIGHT_DIALOG = 112;
 // Below this visible height (a landscape phone with its keyboard open), tighten the padding.
 const COMPACT_HEIGHT = 200;
-
-const isValidEmail = (value: string) => /\S+@\S+\.\S+/.test(value);
-// Ten digits, maybe after a 1. The backend checks that the area code is Canadian.
-const isValidPhone = (value: string) => /^1?\d{10}$/.test(value.replace(/[\s().+-]/g, ""));
 
 interface ContactFieldProps extends React.ComponentProps<typeof Input> {
   id: string;
@@ -100,8 +97,10 @@ interface WatchSectionDialogProps {
   isBatch?: boolean;
   termName: string;
   courseCode: string;
-  /** How many active watches can have the same phone number. With 0, only ask for an email. */
+  /** How many active watches can have the same phone number, or 0 if texts aren't available */
   textWatchLimit: number;
+  /** Whether to ask for a phone number too */
+  offersTexts: boolean;
   onSubmit: (contacts: WatchContacts) => void;
   isPending: boolean;
 }
@@ -115,13 +114,13 @@ export const WatchSectionDialog: React.FC<WatchSectionDialogProps> = ({
   termName,
   courseCode,
   textWatchLimit,
+  offersTexts,
   onSubmit,
   isPending,
 }) => {
   const [email, setEmail] = useState("");
   const [phone, setPhone] = useState("");
   const footerRef = useRef<HTMLDivElement>(null);
-  const offersTexts = textWatchLimit > 0;
 
   const isTouch = useMediaQuery("(pointer: coarse)");
   const isSheet = useMediaQuery("(max-width: 639px)");
@@ -141,7 +140,7 @@ export const WatchSectionDialog: React.FC<WatchSectionDialogProps> = ({
 
   const contacts: WatchContacts = {
     email: email.trim() || undefined,
-    phone: phone.trim() || undefined,
+    phone: offersTexts ? phone.trim() : undefined,
   };
   const isEmailWrong = !!contacts.email && !isValidEmail(contacts.email);
   const isPhoneWrong = !!contacts.phone && !isValidPhone(contacts.phone);
@@ -276,19 +275,19 @@ export const WatchSectionDialog: React.FC<WatchSectionDialogProps> = ({
                 disabled={isPending}
               >
                 <p>
-                  Canadian mobile numbers only, for up to {textWatchLimit} active watches at a time.
-                  By entering one, you agree to get texts about seats you watch, at any hour.
-                  Message and data rates may apply. Reply STOP to end.
+                  Canadian mobiles only, for up to {textWatchLimit} active watches. Free a place on
+                  the Manage page. By entering one, you agree to get texts about seats you watch, at
+                  any hour. Message and data rates may apply. Reply STOP to end.
                 </p>
               </ContactField>
             )}
             <p className="text-xs leading-relaxed text-muted-foreground">
-              {offersTexts &&
-                (isBatch && sections.length > textWatchLimit
-                  ? `Enter your email to watch all ${sections.length} sections. `
-                  : "Texts stop when our credit for them runs out, so it's safest to enter your email too. ")}
-              {offersTexts ? "Email alerts" : "Alerts"} can land in your spam folder, so check there
-              too. If you find one, mark it as &ldquo;Not spam&rdquo;.
+              {offersTexts
+                ? "Texts stop when our credit runs out, so add your email too. "
+                : textWatchLimit > 0 &&
+                  `Texts are only for up to ${textWatchLimit} sections at a time. `}
+              {offersTexts ? "Email alerts" : "Alerts"} can land in your spam folder. If you find
+              one there, mark it as &ldquo;Not spam&rdquo;.
             </p>
           </div>
           <DialogFooter

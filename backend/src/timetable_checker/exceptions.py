@@ -29,12 +29,16 @@ class TermFinishedError(InvalidInputError):
 
 
 class PhoneWatchLimitError(InvalidInputError):
-    """Error when a number is on as many active watches as it can be."""
+    """Error when a number would be on more active watches than it can be."""
 
-    def __init__(self, limit: int):
+    def __init__(self, limit: int, bulk: bool = False):
+        advice = (
+            "Leave out the number to watch all sections by email."
+            if bulk
+            else "Enter your email address too, or free a place on the Manage page."
+        )
         super().__init__(
-            f"A phone number can be on {limit} active watches at a time. "
-            "Enter an email address to watch more sections."
+            f"Texts cover up to {limit} active watches at a time. {advice}"
         )
 
 

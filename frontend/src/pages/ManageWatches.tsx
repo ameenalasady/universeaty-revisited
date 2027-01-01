@@ -1,6 +1,14 @@
 import React, { useState, useEffect, useRef } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { requestAuthCode, verifyAuthCode, logoutUser, getAuthStatus } from "../services/api";
+import {
+  requestAuthCode,
+  verifyAuthCode,
+  logoutUser,
+  getAuthStatus,
+  SignInContact,
+} from "../services/api";
+import { useTextOptions } from "../hooks/useCourseData";
+import { isValidEmail, isValidPhone } from "../lib/contacts";
 import WatchDashboard from "../components/WatchDashboard";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
@@ -9,10 +17,29 @@ import { Card, CardHeader, CardTitle, CardDescription, CardContent } from "../co
 import { toast } from "sonner";
 import { Loader2, LogOut, Eye } from "lucide-react";
 
+const toContact = (value: string): SignInContact =>
+  isValidPhone(value) ? { phone: value } : { email: value.toLowerCase() };
+
+/** An emailed code looks like ABC-123, a texted one like 123456. */
+const EMAILED_CODE_LENGTH = 7;
+const TEXTED_CODE_LENGTH = 6;
+
 export const ManageWatches: React.FC = () => {
-  const [email, setEmail] = useState("");
+  const { data: textOptions, isLoading: isLoadingTextOptions } = useTextOptions();
+  const canUsePhone = !!textOptions?.canSignIn;
+  // What was entered in the Watch popup on this device
+  const [remembered] = useState(() => ({
+    email: localStorage.getItem("universeaty_userEmail") || "",
+    phone: localStorage.getItem("universeaty_userPhone") || "",
+  }));
+  // null until something is typed
+  const [typedContact, setTypedContact] = useState<string | null>(null);
+  const contact = typedContact ?? (remembered.email || (canUsePhone ? remembered.phone : ""));
+  const isPhone = isValidPhone(contact);
+  const codeLength = isPhone ? TEXTED_CODE_LENGTH : EMAILED_CODE_LENGTH;
+  const [contactError, setContactError] = useState("");
   const [token, setToken] = useState("");
-  const [step, setStep] = useState<"email" | "code" | "authenticated">("email");
+  const [step, setStep] = useState<"contact" | "code" | "authenticated">("contact");
   const [checkingAuth, setCheckingAuth] = useState(true);
   const queryClient = useQueryClient();
 
@@ -24,8 +51,8 @@ export const ManageWatches: React.FC = () => {
 
     if (urlToken) {
       // Sanitize magic link token: trim whitespace and normalize to uppercase
-      setToken(sanitizeToken(urlToken));
-      if (urlEmail) setEmail(urlEmail.trim().toLowerCase());
+      setToken(sanitizeEmailedCode(urlToken));
+      setTypedContact(urlEmail ? urlEmail.trim().toLowerCase() : "");
       setStep("code");
       setCheckingAuth(false);
       // Clean up URL
@@ -33,12 +60,11 @@ export const ManageWatches: React.FC = () => {
     } else {
       // Check if already logged in
       getAuthStatus()
-        .then((data) => {
-          setEmail(data.email);
+        .then(() => {
           setStep("authenticated");
         })
         .catch(() => {
-          // Not logged in, stay on email step
+          // Not logged in, stay on the first step
         })
         .finally(() => {
           setCheckingAuth(false);
@@ -48,8 +74,10 @@ export const ManageWatches: React.FC = () => {
 
   const requestMutation = useMutation({
     mutationFn: requestAuthCode,
-    onSuccess: () => {
-      toast.success("Verification code sent to your email!");
+    onSuccess: (_, sentTo) => {
+      // Nobody is told whether a number has watches, so the next step says only "if"
+      if ("email" in sentTo) toast.success("Verification code sent to your email!");
+      setToken("");
       setStep("code");
     },
     onError: (err: Error) => {
@@ -61,6 +89,7 @@ export const ManageWatches: React.FC = () => {
     mutationFn: verifyAuthCode,
     onSuccess: () => {
       toast.success("Successfully authenticated!");
+      queryClient.clear(); // It may be someone else than before
       setStep("authenticated");
     },
     onError: (err: Error) => {
@@ -72,8 +101,8 @@ export const ManageWatches: React.FC = () => {
     mutationFn: logoutUser,
     onSuccess: () => {
       toast.success("Logged out");
-      setStep("email");
-      setEmail("");
+      setStep("contact");
+      setTypedContact(null);
       setToken("");
       queryClient.clear();
     },
@@ -84,27 +113,27 @@ export const ManageWatches: React.FC = () => {
 
   // Reset the last submitted token when the user types/deletes characters so they can retry
   useEffect(() => {
-    if (token.length < 7) {
+    if (token.length < codeLength) {
       lastSubmittedTokenRef.current = "";
     }
-  }, [token]);
+  }, [token, codeLength]);
 
-  // Auto-submit when a full 7-character token is entered
+  // Auto-submit when a full code is entered
   useEffect(() => {
     if (
-      token.length === 7 &&
+      token.length === codeLength &&
       step === "code" &&
-      email &&
+      contact &&
       !verifyMutation.isPending &&
       lastSubmittedTokenRef.current !== token
     ) {
       lastSubmittedTokenRef.current = token;
-      verifyMutation.mutate({ email: email.trim().toLowerCase(), token });
+      verifyMutation.mutate({ ...toContact(contact.trim()), token });
     }
-  }, [token, step, email, verifyMutation]);
+  }, [token, codeLength, step, contact, verifyMutation]);
 
   /** Sanitizes a raw token string: trims whitespace, uppercases, and formats as XXX-XXX */
-  const sanitizeToken = (raw: string): string => {
+  const sanitizeEmailedCode = (raw: string): string => {
     // Strip all whitespace, uppercase
     const clean = raw.replace(/\s/g, "").toUpperCase();
     // Auto-insert dash if not present and length >= 3
@@ -112,8 +141,11 @@ export const ManageWatches: React.FC = () => {
       return `${clean.slice(0, 3)}-${clean.slice(3, 6)}`;
     }
     // Remove any extra characters beyond the 7-char XXX-XXX format
-    return clean.slice(0, 7);
+    return clean.slice(0, EMAILED_CODE_LENGTH);
   };
+
+  const sanitizeToken = (raw: string): string =>
+    isPhone ? raw.replace(/\D/g, "").slice(0, TEXTED_CODE_LENGTH) : sanitizeEmailedCode(raw);
 
   const handleTokenChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const sanitized = sanitizeToken(e.target.value);
@@ -122,29 +154,40 @@ export const ManageWatches: React.FC = () => {
 
   const handleRequestCode = (e: React.FormEvent) => {
     e.preventDefault();
-    const trimmedEmail = email.trim().toLowerCase();
-    if (!trimmedEmail) return;
-    setEmail(trimmedEmail);
-    requestMutation.mutate({ email: trimmedEmail });
+    const trimmed = contact.trim();
+    if (isPhone && !canUsePhone) {
+      setContactError(
+        "We can't text codes right now. Enter your email address, or try again later."
+      );
+    } else if (!isPhone && !isValidEmail(trimmed)) {
+      setContactError(
+        canUsePhone
+          ? "Enter a full email address, or a Canadian phone number with its area code."
+          : "Enter a full email address."
+      );
+    } else {
+      setTypedContact(trimmed);
+      requestMutation.mutate(toContact(trimmed));
+    }
   };
 
   const handleVerifyCode = (e: React.FormEvent) => {
     e.preventDefault();
-    const trimmedEmail = email.trim().toLowerCase();
+    const trimmedContact = contact.trim();
     const trimmedToken = token.trim().toUpperCase();
-    if (!trimmedEmail) {
+    if (!trimmedContact) {
       toast.error("Please enter your email to verify.");
       return;
     }
-    if (!trimmedToken || trimmedToken.length < 7) {
-      toast.error("Please enter the full 6-character access code.");
+    if (trimmedToken.length < codeLength) {
+      toast.error(`Please enter the full 6-${isPhone ? "digit" : "character"} access code.`);
       return;
     }
     lastSubmittedTokenRef.current = trimmedToken;
-    verifyMutation.mutate({ email: trimmedEmail, token: trimmedToken });
+    verifyMutation.mutate({ ...toContact(trimmedContact), token: trimmedToken });
   };
 
-  if (checkingAuth) {
+  if (checkingAuth || (step === "contact" && isLoadingTextOptions)) {
     return (
       <div className="flex justify-center py-12">
         <Loader2 className="size-6 animate-spin text-muted-foreground" />
@@ -188,27 +231,47 @@ export const ManageWatches: React.FC = () => {
             Manage Watches
           </CardTitle>
           <CardDescription className="leading-relaxed text-balance">
-            {step === "email"
-              ? "Enter your email to receive a secure access code."
-              : "Enter the code sent to your email."}
+            {step === "contact"
+              ? `Enter your email${canUsePhone ? " or phone number" : ""} to receive a secure access code.`
+              : isPhone
+                ? "If this number has watches, we've sent it a code."
+                : "Enter the code sent to your email."}
           </CardDescription>
         </CardHeader>
         <CardContent className="sm:px-8 sm:pb-2">
-          {step === "email" ? (
-            <form onSubmit={handleRequestCode} className="space-y-5">
+          {step === "contact" ? (
+            <form onSubmit={handleRequestCode} className="space-y-5" noValidate>
               <div className="space-y-2">
-                <Label htmlFor="email">Email Address</Label>
+                <Label htmlFor="contact">
+                  {canUsePhone ? "Email or Phone Number" : "Email Address"}
+                </Label>
                 <Input
-                  id="email"
-                  type="email"
-                  placeholder="your@email.com"
-                  value={email}
-                  onChange={(e: React.ChangeEvent<HTMLInputElement>) =>
-                    setEmail(e.target.value.trim())
-                  }
+                  id="contact"
+                  type={canUsePhone ? "text" : "email"}
+                  inputMode="email" // letters, digits and @
+                  autoComplete={canUsePhone ? "username" : "email"}
+                  autoCapitalize="none"
+                  spellCheck={false}
+                  placeholder={canUsePhone ? "your@email.com or 905 555 0123" : "your@email.com"}
+                  value={contact}
+                  onChange={(e: React.ChangeEvent<HTMLInputElement>) => {
+                    setTypedContact(e.target.value);
+                    setContactError("");
+                  }}
                   required
+                  aria-invalid={!!contactError}
+                  aria-describedby={contactError ? "contact-error" : undefined}
                   className="h-11 rounded-lg"
                 />
+                {contactError && (
+                  <p
+                    id="contact-error"
+                    role="alert"
+                    className="text-xs leading-relaxed text-destructive"
+                  >
+                    {contactError}
+                  </p>
+                )}
               </div>
               <Button
                 type="submit"
@@ -222,15 +285,17 @@ export const ManageWatches: React.FC = () => {
           ) : (
             <form onSubmit={handleVerifyCode} className="space-y-5">
               <div className="space-y-2">
-                <Label htmlFor="email">Confirm Email</Label>
+                <Label htmlFor="contact">{isPhone ? "Phone Number" : "Confirm Email"}</Label>
                 <Input
-                  id="email"
-                  type="email"
-                  value={email}
-                  onChange={(e: React.ChangeEvent<HTMLInputElement>) => setEmail(e.target.value)}
+                  id="contact"
+                  type={isPhone ? "tel" : "email"}
+                  value={contact}
+                  onChange={(e: React.ChangeEvent<HTMLInputElement>) =>
+                    setTypedContact(e.target.value)
+                  }
                   required
                   className="h-11 rounded-lg disabled:opacity-70"
-                  disabled={!!email && requestMutation.isSuccess}
+                  disabled={!!contact && requestMutation.isSuccess}
                 />
               </div>
               <div className="space-y-2">
@@ -238,7 +303,7 @@ export const ManageWatches: React.FC = () => {
                 <Input
                   id="token"
                   type="text"
-                  placeholder="XXX-XXX"
+                  placeholder={isPhone ? "123456" : "XXX-XXX"}
                   value={token}
                   onChange={handleTokenChange}
                   onPaste={(e) => {
@@ -250,16 +315,27 @@ export const ManageWatches: React.FC = () => {
                   required
                   className="h-12 rounded-lg text-center font-mono text-xl tracking-[0.2em] uppercase md:text-xl"
                   autoComplete="one-time-code"
-                  inputMode="text"
+                  inputMode={isPhone ? "numeric" : "text"}
                 />
                 <p className="text-center text-xs text-balance text-muted-foreground">
                   Paste your code — spaces are removed automatically
                 </p>
               </div>
               <p className="rounded-lg border border-border/50 bg-muted/20 px-4 py-3 text-center text-sm leading-relaxed text-pretty text-muted-foreground">
-                <span className="font-semibold text-foreground">Can&apos;t find the email?</span>{" "}
-                Check your spam folder and mark it as &ldquo;Not spam&rdquo; so you don&apos;t miss
-                future seat alerts.
+                {isPhone ? (
+                  <>
+                    <span className="font-semibold text-foreground">No text?</span> Check the
+                    number. It has to be on a watch, and it can get only a few codes a day.
+                  </>
+                ) : (
+                  <>
+                    <span className="font-semibold text-foreground">
+                      Can&apos;t find the email?
+                    </span>{" "}
+                    Check your spam folder and mark it as &ldquo;Not spam&rdquo; so you don&apos;t
+                    miss future seat alerts.
+                  </>
+                )}
               </p>
               <Button
                 type="submit"
@@ -273,9 +349,9 @@ export const ManageWatches: React.FC = () => {
                 variant="link"
                 type="button"
                 className="-mt-2 -mb-2 h-11 w-full text-muted-foreground"
-                onClick={() => setStep("email")}
+                onClick={() => setStep("contact")}
               >
-                Use a different email
+                Use a different email{canUsePhone && " or number"}
               </Button>
             </form>
           )}

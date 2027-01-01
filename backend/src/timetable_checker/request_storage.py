@@ -18,6 +18,14 @@ from .exceptions import AlreadyPendingError, DatabaseError, PhoneWatchLimitError
 log = logging.getLogger(__name__)
 
 
+def phone_code_token(phone: str, code: str) -> str:
+    """
+    What is stored for a code that was texted to a number, as its auth token. It is keyed,
+    because six digits could be found by trying all of them against a plain hash.
+    """
+    return address_id(f"{phone} {code}")
+
+
 # --- Watch Request Storage Class (Database Layer) ---
 class RequestStorage:
     """
@@ -41,11 +49,15 @@ class RequestStorage:
     # try to email it, and enough failed emails pause everyone's alerts.
     PHONE_ONLY_PREFIX = "phone:"
     STATUS_PENDING_TEXT = "pending_text"
-    # Ends the message about a watch that was saved without the number entered for it
-    EMAIL_ONLY_NOTE = (
-        " This number is on as many watches as it can be, so this one is by email only."
-    )
     IS_PENDING = f"status IN ('{STATUS_PENDING}', '{STATUS_PENDING_TEXT}')"
+
+    # Takes a number off all its watches. Those with an email address go on with that,
+    # and pending ones without get the given status.
+    LEAVE_ALL_WATCHES = (
+        f"UPDATE {WATCH_REQUESTS_TABLE} SET "
+        f"status = CASE status WHEN '{STATUS_PENDING_TEXT}' THEN ? ELSE status END, "
+        "phone = NULL, phone_agreed_at = NULL WHERE phone = ?"
+    )
 
     def __init__(self, db_path: str = DATABASE_PATH):
         """
@@ -259,6 +271,11 @@ class RequestStorage:
                             f"Error closing DB connection during health check: {close_err}"
                         )
 
+    @classmethod
+    def phone_person(cls, phone: str) -> str:
+        """What a watch with only this number has in place of an email address."""
+        return f"{cls.PHONE_ONLY_PREFIX}{address_id(phone)}"
+
     def _has_room_for_watch(
         self,
         cursor: sqlite3.Cursor,
@@ -294,6 +311,7 @@ class RequestStorage:
         section_display: str,
         phone_limit: int | None,
         finished_term_ids: Collection[str],
+        bulk: bool = False,
     ) -> tuple[str, int, bool]:
         """
         Adds one watch, or makes an earlier one for the same person active again. The
@@ -301,12 +319,13 @@ class RequestStorage:
 
         A number is added to a pending watch that has none, but never replaces one:
         nobody has shown that the address or the number is theirs. If the number is on
-        phone_limit watches already, this one is by email only, or refused without one.
+        phone_limit watches already, this one is by email only. It is refused if there is
+        no address, or if it is part of a bulk request.
 
         Returns a message, the request ID, and whether anything changed.
         """
         status = self.STATUS_PENDING if email else self.STATUS_PENDING_TEXT
-        person = email or f"{self.PHONE_ONLY_PREFIX}{address_id(phone)}"
+        person = email or self.phone_person(phone)
         agreed_at = datetime.now(UTC).isoformat(timespec="seconds") if phone else None
         section = f"{course_code} {section_display}"
         note = ""
@@ -325,10 +344,10 @@ class RequestStorage:
                 cursor, phone, term_id, section_key, phone_limit, finished_term_ids
             )
         ):
-            if not email:
-                raise PhoneWatchLimitError(phone_limit)
+            if not email or bulk:
+                raise PhoneWatchLimitError(phone_limit, bulk)
             phone = agreed_at = None
-            note = self.EMAIL_ONLY_NOTE
+            note = " This number is on as many watches as it can be, so this one is by email only. You can free a place on the Manage page."
         if not existing:
             cursor.execute(
                 f"INSERT INTO {self.WATCH_REQUESTS_TABLE} (email, phone, phone_agreed_at, term_id, course_code, section_key, section_display, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
@@ -387,8 +406,12 @@ class RequestStorage:
         sections: list[dict[str, str]],
         phone_limit: int | None,
         finished_term_ids: Collection[str],
+        bulk: bool = False,
     ) -> list[tuple[str, int, bool]]:
-        """Calls _save_watch for each section, in one transaction."""
+        """
+        Calls _save_watch for each section, in one transaction. If one of them is refused,
+        nothing is saved.
+        """
         with self.db_lock:
             conn = None
             try:
@@ -407,6 +430,7 @@ class RequestStorage:
                         section.get("section_display", "Unknown Section"),
                         phone_limit,
                         finished_term_ids,
+                        bulk,
                     )
                     for section in sections
                 ]
@@ -495,6 +519,10 @@ class RequestStorage:
             Tuple containing:
                 - List of messages, one for each section.
                 - List of the request IDs that were added or changed.
+
+        Raises:
+            PhoneWatchLimitError: If not every section can have the number.
+            DatabaseError: If any database operation fails.
         """
         results = self._save_watches(
             email,
@@ -504,6 +532,7 @@ class RequestStorage:
             sections_data,
             phone_limit,
             finished_term_ids,
+            bulk=True,
         )
         return (
             [message for message, _, _ in results],
@@ -1305,24 +1334,34 @@ class RequestStorage:
 
     # --- Authentication Methods ---
 
+    @classmethod
+    def insert_auth_token(
+        cls,
+        conn: sqlite3.Connection,
+        person: str,
+        raw_token: str,
+        expires_in_minutes: int,
+    ):
+        """Stores the hash of a token for an email address or a phone_person()."""
+        expires_at = datetime.now(UTC) + timedelta(minutes=expires_in_minutes)
+        conn.execute(
+            f"INSERT INTO {cls.AUTH_TOKENS_TABLE} (email, token_hash, expires_at) VALUES (?, ?, ?)",
+            (
+                person.lower(),
+                hashlib.sha256(raw_token.encode("utf-8")).hexdigest(),
+                expires_at.isoformat(),
+            ),
+        )
+
     def create_auth_token(
         self, email: str, raw_token: str, expires_in_minutes: int
     ) -> bool:
         """Stores a hashed auth token for a given email."""
-        token_hash = hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
-        expires_at = (
-            datetime.now(UTC) + timedelta(minutes=expires_in_minutes)
-        ).isoformat()
-
         with self.db_lock:
             conn = None
             try:
                 conn = sqlite3.connect(self.db_path, check_same_thread=False)
-                cursor = conn.cursor()
-                cursor.execute(
-                    f"INSERT INTO {self.AUTH_TOKENS_TABLE} (email, token_hash, expires_at) VALUES (?, ?, ?)",
-                    (email.lower(), token_hash, expires_at),
-                )
+                self.insert_auth_token(conn, email, raw_token, expires_in_minutes)
                 conn.commit()
                 return True
             except sqlite3.Error as e:
@@ -1333,7 +1372,10 @@ class RequestStorage:
                     conn.close()
 
     def verify_auth_token(self, email: str, raw_token: str) -> bool:
-        """Verifies an auth token and marks it as used if valid."""
+        """
+        Verifies an auth token and marks it as used if valid. For a phone number, email
+        is its phone_person() and raw_token its phone_code_token().
+        """
         token_hash = hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
         now_iso = datetime.now(UTC).isoformat()
 
@@ -1427,16 +1469,94 @@ class RequestStorage:
         Raises:
             DatabaseError: If the change could not be saved.
         """
+        self._remove_phones(
+            f"UPDATE {self.WATCH_REQUESTS_TABLE} SET phone = NULL, phone_agreed_at = NULL WHERE email = ? AND phone IS NOT NULL",
+            (email.lower(),),
+        )
+
+    def get_requests_by_phone(self, phone: str) -> list[dict[str, Any]]:
+        """
+        Like get_requests_by_email, for everything a number is on. 'has_email' tells which
+        watches also have an address, which isn't the business of whoever has the number.
+        Those are only found until the number is deleted, soon after the alert.
+        """
+        requests = []
+        with self.db_lock:
+            conn = None
+            try:
+                conn = sqlite3.connect(self.db_path, check_same_thread=False)
+                conn.row_factory = sqlite3.Row
+                rows = conn.execute(
+                    f"""SELECT id, term_id, course_code, section_key, section_display,
+                               CASE WHEN {self.IS_PENDING} THEN ? ELSE status END AS status,
+                               created_at, notified_at,
+                               CASE WHEN {self.IS_PENDING} THEN substr(phone, -2) END AS phone_digits,
+                               email NOT LIKE ? AS has_email
+                        FROM {self.WATCH_REQUESTS_TABLE}
+                        WHERE email = ? OR phone = ?
+                        ORDER BY created_at DESC""",
+                    (
+                        self.STATUS_PENDING,
+                        f"{self.PHONE_ONLY_PREFIX}%",
+                        self.phone_person(phone),
+                        phone,
+                    ),
+                )
+                requests = [
+                    {**dict(row), "has_email": bool(row["has_email"])} for row in rows
+                ]
+            except sqlite3.Error as e:
+                log.error(f"Storage: Error fetching requests for a phone number: {e}")
+            finally:
+                if conn:
+                    conn.close()
+        return requests
+
+    def leave_request(self, phone: str, request_id: int) -> bool:
+        """
+        Ends what a number has to do with one watch: cancels it if it has only the number,
+        and otherwise deletes the number from it, so that it goes on by email.
+
+        Returns:
+            Whether the number was on the watch.
+
+        Raises:
+            DatabaseError: If the change could not be saved.
+        """
+        changed = self._remove_phones(
+            f"""UPDATE {self.WATCH_REQUESTS_TABLE}
+                SET status = CASE WHEN email LIKE ? THEN ? ELSE status END,
+                    phone = NULL, phone_agreed_at = NULL
+                WHERE id = ? AND (email = ? OR phone = ?)""",
+            (
+                f"{self.PHONE_ONLY_PREFIX}%",
+                self.STATUS_CANCELLED,
+                request_id,
+                self.phone_person(phone),
+                phone,
+            ),
+        )
+        return changed > 0
+
+    def leave_all_requests(self, phone: str):
+        """
+        Takes a number off all its watches, and cancels the pending ones without an email.
+
+        Raises:
+            DatabaseError: If the change could not be saved.
+        """
+        self._remove_phones(self.LEAVE_ALL_WATCHES, (self.STATUS_CANCELLED, phone))
+
+    def _remove_phones(self, sql: str, values: tuple) -> int:
+        """Runs an UPDATE that deletes numbers, and returns how many rows it changed."""
         with self.db_lock:
             conn = None
             try:
                 conn = sqlite3.connect(self.db_path, check_same_thread=False)
                 conn.execute("PRAGMA secure_delete = ON")  # overwrites the number
-                conn.execute(
-                    f"UPDATE {self.WATCH_REQUESTS_TABLE} SET phone = NULL, phone_agreed_at = NULL WHERE email = ? AND phone IS NOT NULL",
-                    (email.lower(),),
-                )
+                changed = conn.execute(sql, values).rowcount
                 conn.commit()
+                return changed
             except sqlite3.Error as e:
                 log.error(f"Storage: Error removing phone numbers: {e}")
                 raise DatabaseError(
