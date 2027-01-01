@@ -136,14 +136,6 @@
     touch-action: manipulation;
   }
 
-  /* Subtle depth: soft glow at the top of the page (dark theme) */
-  .dark body {
-    background-image:
-      radial-gradient(ellipse 80% 50% at 50% -20%, oklch(0.3 0 0 / 35%), transparent),
-      radial-gradient(ellipse 60% 40% at 85% 110%, oklch(0.25 0 0 / 20%), transparent);
-    background-attachment: fixed;
-  }
-
   ::selection {
     @apply bg-primary/80 text-primary-foreground;
   }
