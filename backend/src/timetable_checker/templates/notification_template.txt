@@ -11,7 +11,7 @@ Seats go fast.
 {% endfor %}
 
 
-This watch has ended. Missed the seat? Watch it again:
+This watch has ended. Missed the seat? Watch again:
 {{ site_url }}
 
 {% include "alert_footer.txt" %}
