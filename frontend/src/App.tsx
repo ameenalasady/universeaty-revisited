@@ -12,6 +12,7 @@ import CourseSelector from "./components/CourseSelector";
 import CourseDetailsDisplay from "./components/CourseDetailsDisplay";
 import Footer from "./components/Footer";
 import ManageWatches from "./pages/ManageWatches";
+import StopAlerts from "./pages/StopAlerts";
 import { CourseSelectionProvider } from "@/contexts/CourseSelectionContext";
 
 /**
@@ -20,8 +21,13 @@ import { CourseSelectionProvider } from "@/contexts/CourseSelectionContext";
  */
 function App() {
   const isMobile = useMediaQuery("(max-width: 639px)");
-  const [view, setView] = useState<"home" | "manage">(() => {
+  const [stopToken] = useState(() => new URLSearchParams(window.location.search).get("stop"));
+  const [view, setView] = useState<"home" | "manage" | "stop">(() => {
     const urlParams = new URLSearchParams(window.location.search);
+    // Link at the bottom of every seat alert email
+    if (urlParams.has("stop")) {
+      return "stop";
+    }
     if (urlParams.has("token") || urlParams.get("view") === "manage") {
       return "manage";
     }
@@ -30,7 +36,14 @@ function App() {
 
   // Sync URL with view state
   useEffect(() => {
+    // Keep the link as it is, so the page can be reloaded
+    if (view === "stop") return;
+
     const urlParams = new URLSearchParams(window.location.search);
+    if (urlParams.has("stop")) {
+      window.history.replaceState({}, "", window.location.pathname);
+      urlParams.delete("stop");
+    }
     if (view === "manage") {
       if (urlParams.get("view") !== "manage") {
         urlParams.set("view", "manage");
@@ -59,7 +72,9 @@ function App() {
           <Header currentView={view} onViewChange={setView} />
 
           <main className="flex-grow py-6 sm:py-8">
-            {view === "home" ? (
+            {view === "stop" ? (
+              <StopAlerts token={stopToken ?? ""} onViewChange={setView} />
+            ) : view === "home" ? (
               <div className="space-y-6">
                 <Card className="border-border/50 bg-card/40 shadow-sm backdrop-blur-sm">
                   <CardHeader>

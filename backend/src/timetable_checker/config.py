@@ -111,6 +111,14 @@ MYTIMETABLE_URL = "https://mytimetable.mcmaster.ca"
 UNIVERSEATY_URL = os.environ.get(
     "UNIVERSEATY_URL", "https://universeaty.ca"
 )  # Allow override via .env
+# Public address of this API, for the one-click unsubscribe header in seat alerts.
+# Only the live site has a default; anywhere else the header is left out until it is set.
+PUBLIC_API_URL = os.environ.get(
+    "PUBLIC_API_URL",
+    "https://api.universeaty.ca"
+    if UNIVERSEATY_URL.rstrip("/") == "https://universeaty.ca"
+    else "",
+)
 SUPPORT_LINK = os.environ.get("SUPPORT_LINK", "https://ko-fi.com/ameenalasady")
 
 # Input Validation Limits

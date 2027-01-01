@@ -4,7 +4,7 @@ import { Eye, ArrowLeft, ListChecks } from "lucide-react";
 import { Button } from "./ui/button";
 
 interface HeaderProps {
-  currentView?: "home" | "manage";
+  currentView?: "home" | "manage" | "stop";
   onViewChange?: (view: "home" | "manage") => void;
 }
 
@@ -36,20 +36,20 @@ export const Header: React.FC<HeaderProps> = ({ currentView = "home", onViewChan
         {onViewChange && (
           <nav className="flex w-full shrink-0 justify-center sm:w-auto">
             <Button
-              variant={currentView === "manage" ? "outline" : "secondary"}
+              variant={currentView === "home" ? "secondary" : "outline"}
               size="default"
               className="h-11 w-full rounded-lg font-semibold sm:h-10 sm:w-auto"
-              onClick={() => onViewChange(currentView === "manage" ? "home" : "manage")}
+              onClick={() => onViewChange(currentView === "home" ? "manage" : "home")}
             >
-              {currentView === "manage" ? (
-                <>
-                  <ArrowLeft className="h-4 w-4" />
-                  Back to Search
-                </>
-              ) : (
+              {currentView === "home" ? (
                 <>
                   <ListChecks className="h-4 w-4" />
                   Manage Watches
+                </>
+              ) : (
+                <>
+                  <ArrowLeft className="h-4 w-4" />
+                  Back to Search
                 </>
               )}
             </Button>

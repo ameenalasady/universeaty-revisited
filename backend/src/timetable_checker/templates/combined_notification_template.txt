@@ -1,0 +1,46 @@
+{% macro seats(n) %}{{ n }} open seat{{ "" if n == 1 else "s" }}{% endmacro -%}
+Hello,
+
+Good news! Seats have opened up in {{ total }} McMaster University course sections you're monitoring with Universeaty. Seats fill quickly, and availability is not guaranteed.
+
+Seats as of {{ check_time_str }}.
+{% for course in courses %}
+== {{ course.course_code }}, {{ course.term_name }} ({{ course.term_id }}) ==
+{% for section in course.detailed %}
+{{ section.section_display }}: {{ seats(section.open_seats) }}
+{%- if section.teacher %}
+Instructor: {{ section.teacher }}
+{%- endif %}
+{%- if section.schedule %}
+Schedule: {{ section.schedule }}
+{%- endif %}
+{%- if section.location %}
+Location: {{ section.location }}
+{%- endif %}
+{%- if section.is_online %}
+Online section
+{%- endif %}
+{% endfor %}
+{%- if course.brief %}
+{{ "Also open" if course.detailed else "Open" }} (see MyTimetable for details):
+{%- for section in course.brief %}
+- {{ section.section_display }}: {{ seats(section.open_seats) }}
+{%- endfor %}
+{% endif %}
+Register in MyTimetable:
+{{ course.url }}
+{% endfor %}
+You are receiving this alert because you requested to be notified about open seats for these sections. You will not receive more alerts for these requests.
+
+Need to monitor these sections again, or others? Set up a new request at https://universeaty.ca
+
+Support Universeaty: https://ko-fi.com/ameenalasady
+Issues or feedback: https://github.com/ameenalasady/universeaty-revisited/issues
+
+Thank you for using Universeaty!
+The Universeaty Team
+{%- if stop_url %}
+
+Don't want these emails, or didn't ask for them? Stop all my alerts:
+{{ stop_url }}
+{%- endif %}

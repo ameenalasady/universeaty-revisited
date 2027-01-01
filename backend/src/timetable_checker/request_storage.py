@@ -7,6 +7,7 @@ import os
 import sqlite3
 import threading
 import time
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -690,6 +691,33 @@ class RequestStorage:
                             f"Storage: Error closing connection after recording notify attempt: {close_err}"
                         )
 
+    def get_pending_ids(self, request_ids: list[int]) -> set[int]:
+        """
+        Returns which of the given requests are still pending.
+
+        Raises:
+            DatabaseError: If the database can't be read.
+        """
+        if not request_ids:
+            return set()
+        placeholders = ",".join("?" * len(request_ids))
+        with self.db_lock:
+            conn = None
+            try:
+                conn = sqlite3.connect(self.db_path, check_same_thread=False)
+                rows = conn.execute(
+                    f"SELECT id FROM {self.WATCH_REQUESTS_TABLE} WHERE status = ? AND id IN ({placeholders})",
+                    (self.STATUS_PENDING, *request_ids),
+                ).fetchall()
+                return {row[0] for row in rows}
+            except sqlite3.Error as e:
+                raise DatabaseError(
+                    f"Could not check pending requests: {e}", original_exception=e
+                ) from e
+            finally:
+                if conn:
+                    conn.close()
+
     # --- Seat Snapshot Methods ---
 
     def record_seat_snapshots_batch(self, snapshots: list[dict[str, Any]]) -> int:
@@ -1329,6 +1357,46 @@ class RequestStorage:
             except sqlite3.Error as e:
                 log.error(f"Storage: Error cancelling request {request_id}: {e}")
                 return False
+            finally:
+                if conn:
+                    conn.close()
+
+    def stop_pending_watches(self, is_match: Callable[[str], bool]) -> int:
+        """
+        Cancels every pending watch whose email address satisfies is_match.
+        Watches that were already notified, cancelled or in error are left as they are.
+
+        Returns:
+            The number of watches cancelled.
+
+        Raises:
+            DatabaseError: If the change could not be saved.
+        """
+        with self.db_lock:
+            conn = None
+            try:
+                conn = sqlite3.connect(self.db_path, check_same_thread=False)
+                cursor = conn.cursor()
+                cursor.execute(
+                    f"SELECT DISTINCT email FROM {self.WATCH_REQUESTS_TABLE} WHERE status = ?",
+                    (self.STATUS_PENDING,),
+                )
+                # More than one only if an address was stored with different capitals
+                emails = [row[0] for row in cursor.fetchall() if is_match(row[0])]
+                stopped = 0
+                for email in emails:
+                    cursor.execute(
+                        f"UPDATE {self.WATCH_REQUESTS_TABLE} SET status = ? WHERE email = ? AND status = ?",
+                        (self.STATUS_CANCELLED, email, self.STATUS_PENDING),
+                    )
+                    stopped += cursor.rowcount
+                conn.commit()
+                return stopped
+            except sqlite3.Error as e:
+                log.error(f"Storage: Error stopping pending watches: {e}")
+                raise DatabaseError(
+                    f"Could not stop pending watches: {e}", original_exception=e
+                ) from e
             finally:
                 if conn:
                     conn.close()
