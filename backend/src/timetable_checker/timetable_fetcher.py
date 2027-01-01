@@ -347,6 +347,14 @@ class TimetableFetcher:
         )
         return unique_sorted_courses
 
+    @staticmethod
+    def _summarize_courses(course_codes: list[str]) -> str:
+        """Names the first few courses, to keep log lines short."""
+        names = ", ".join(course_codes[:3])
+        if len(course_codes) <= 3:
+            return names
+        return f"{names} and {len(course_codes) - 3} more"
+
     def _fetch_class_data_xml(
         self, term_id: str, course_codes: list[str], timeout: int | None = None
     ) -> tuple[BeautifulSoup | None, dict[str, str]]:
@@ -385,7 +393,7 @@ class TimetableFetcher:
 
             if not response.text.strip():
                 log.warning(
-                    f"Received empty response from course data API for term {term_id}, courses: {course_codes}."
+                    f"Received empty response from course data API for term {term_id}, courses: {self._summarize_courses(course_codes)}."
                 )
                 return None, original_code_map
 
@@ -393,17 +401,19 @@ class TimetableFetcher:
 
         except requests.exceptions.Timeout:
             log.warning(
-                f"Timeout ({timeout}s) fetching course details for term {term_id}, courses: {course_codes}"
+                f"Timeout ({timeout}s) fetching course details for term {term_id}, courses: {self._summarize_courses(course_codes)}"
             )
             return None, original_code_map
         except requests.exceptions.RequestException as e:
+            # The message can contain the URL, which lists every course in its query
+            reason = re.sub(r"\?\S+", "", str(e))
             log.error(
-                f"API request error for course details (Term: {term_id}, Courses: {course_codes}): {e}"
+                f"API request error for course details (Term: {term_id}, Courses: {self._summarize_courses(course_codes)}): {reason}"
             )
             return None, original_code_map
         except Exception as e:
             log.error(
-                f"Error fetching course details response (Term: {term_id}, Courses: {course_codes}): {e}"
+                f"Error fetching course details response (Term: {term_id}, Courses: {self._summarize_courses(course_codes)}): {e}"
             )
             return None, original_code_map
 
