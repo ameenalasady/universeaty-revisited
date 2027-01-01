@@ -51,7 +51,7 @@ const ContactField: React.FC<ContactFieldProps> = ({
   const shownError = wasLeft && error;
   // An error can push the input that was just tapped behind the buttons
   useLayoutEffect(reveal, [reveal, shownError]);
-  const noteId = shownError || note ? `${id}-note` : undefined;
+  const describedBy = [shownError && `${id}-error`, note && `${id}-note`].filter(Boolean).join(" ");
 
   return (
     <div className="grid grid-cols-1 gap-2 sm:grid-cols-4 sm:gap-x-4">
@@ -70,23 +70,28 @@ const ContactField: React.FC<ContactFieldProps> = ({
           // iOS zooms the page when a focused input's text is smaller than 16px
           className="h-11 pl-8 pointer-coarse:text-base sm:h-9"
           aria-invalid={!!shownError}
-          aria-describedby={noteId}
+          aria-describedby={describedBy || undefined}
           {...inputProps}
         />
       </div>
-      {noteId && (
-        <div id={noteId} className="space-y-1 text-sm sm:col-span-3 sm:col-start-2">
-          {shownError && (
-            <p role="alert" className="text-xs leading-relaxed text-destructive">
-              {shownError}
-            </p>
-          )}
-          {note && <p className="text-balance">{note}</p>}
-        </div>
+      {shownError && (
+        <p
+          id={`${id}-error`}
+          role="alert"
+          className="text-xs leading-relaxed text-destructive sm:col-span-3 sm:col-start-2"
+        >
+          {shownError}
+        </p>
       )}
-      {children && (
-        // The link's tall tap area reaches up over the note, so that it adds no gap
-        <div className={cn("flex sm:col-span-3 sm:col-start-2", note ? "-mt-5" : "-mt-2")}>
+      {(note || children) && (
+        // The link is tall to be easy to tap, and the margins take that height back
+        <div className="-my-2 flex items-center gap-2 text-sm sm:col-span-3 sm:col-start-2">
+          {note && (
+            <>
+              <span id={`${id}-note`}>{note}</span>
+              <span aria-hidden="true">&middot;</span>
+            </>
+          )}
           {children}
         </div>
       )}
@@ -196,16 +201,15 @@ export const WatchSectionDialog: React.FC<WatchSectionDialogProps> = ({
   if (!isOpen) return null;
   if (!isBatch && !section) return null;
 
-  const textLimit = `Texts are limited to ${textWatchLimit} active ${textWatchLimit === 1 ? "watch" : "watches"}.`;
   const manageLink = (
     <a
       href="?view=manage"
       onClick={handleManageClick}
       aria-disabled={isPending}
       // The scroll margin keeps it clear of the pinned buttons when it is tabbed to
-      className="inline-flex h-11 scroll-mb-34 items-end rounded-sm pb-2 text-sm font-medium underline underline-offset-4 outline-none hover:no-underline focus-visible:ring-2 focus-visible:ring-ring/50 aria-disabled:opacity-50 sm:scroll-mb-20"
+      className="inline-flex h-11 scroll-mb-34 items-center rounded-sm text-sm font-medium underline underline-offset-4 outline-none hover:no-underline focus-visible:ring-2 focus-visible:ring-ring/50 aria-disabled:opacity-50 sm:scroll-mb-20"
     >
-      Manage your watches
+      Manage watches
     </a>
   );
 
@@ -275,7 +279,6 @@ export const WatchSectionDialog: React.FC<WatchSectionDialogProps> = ({
               required={!offersTexts}
               aria-label="Email address for notification"
               disabled={isPending}
-              note={!offersTexts && textWatchLimit > 0 && `Email only. ${textLimit}`}
             >
               {!offersTexts && manageLink}
             </ContactField>
@@ -293,7 +296,7 @@ export const WatchSectionDialog: React.FC<WatchSectionDialogProps> = ({
                 error={isPhoneWrong && "Enter a Canadian mobile number with its area code."}
                 aria-label="Canadian mobile number for texts, with or without an email address"
                 disabled={isPending}
-                note={textLimit}
+                note={`Max ${textWatchLimit} with texts`}
               >
                 {manageLink}
               </ContactField>
