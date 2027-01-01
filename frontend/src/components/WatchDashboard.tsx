@@ -164,7 +164,15 @@ export const WatchDashboard: React.FC = () => {
 
           <div className="-mb-2 flex items-center justify-between gap-2 border-t border-border/40 pt-2 sm:mb-0 sm:shrink-0 sm:border-none sm:pt-0">
             <div className="flex gap-2">
-              {w.status === "pending" && (
+              {w.status === "pending" && isOldTerm(w.term_id) && (
+                <Badge
+                  variant="outline"
+                  className="px-2.5 py-1 font-semibold text-muted-foreground"
+                >
+                  Term ended
+                </Badge>
+              )}
+              {w.status === "pending" && !isOldTerm(w.term_id) && (
                 <Badge
                   variant="secondary"
                   className="border-yellow-500/20 bg-yellow-500/10 px-2.5 py-1 font-semibold text-yellow-500"
