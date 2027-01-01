@@ -17,7 +17,8 @@ from datetime import UTC, datetime, timedelta
 from enum import Enum, auto
 
 from .alert_links import address_id
-from .request_storage import RequestStorage
+from .config import AUTH_TOKEN_EXPIRY_MINUTES
+from .request_storage import RequestStorage, phone_code_token
 from .sms_settings import SmsSettings
 
 DAY_SECONDS = 24 * 60 * 60
@@ -33,6 +34,9 @@ WATCHES = RequestStorage.WATCH_REQUESTS_TABLE
 PENDING_TEXT = RequestStorage.STATUS_PENDING_TEXT
 NOTIFIED = RequestStorage.STATUS_NOTIFIED
 PHONE_ONLY = f"{RequestStorage.PHONE_ONLY_PREFIX}%"
+
+# Kinds of texts. All are paid from the same budget, but each has limits of its own.
+ALERT, CODE = "alert", "code"
 
 # "person" is the hash of the number. An earlier version confirmed numbers with codes. It
 # left two tables that aren't used any more, and maybe texts that count as spent. Its
@@ -65,6 +69,7 @@ class Refusal(Enum):
     DAILY_LIMIT_ALL = auto()
     DAILY_LIMIT = auto()
     TOTAL_LIMIT = auto()  # the only one that never passes
+    NO_WATCHES = auto()  # only for codes
 
 
 @dataclass(frozen=True)
@@ -121,6 +126,7 @@ class SmsStorage:
         phone: str | None,
         settings: SmsSettings,
         balance: Balance,
+        kind: str,
     ) -> Refusal | None:
         cost = settings.cost_per_text
         recent = self._spent(conn, balance.read_at - BALANCE_LAG_SECONDS)
@@ -129,32 +135,49 @@ class SmsStorage:
             or balance.amount - recent - cost < settings.min_balance
         ):
             return Refusal.USED_UP
-        if phone is None:
-            return None
-
-        person, yesterday = address_id(phone), time.time() - DAY_SECONDS
-        total, today = conn.execute(
-            "SELECT COUNT(*), COALESCE(SUM(sent_at > ?), 0) FROM sms_sends "
-            "WHERE person = ?",
-            (yesterday, person),
-        ).fetchone()
-        if total >= settings.total_limit:
-            return Refusal.TOTAL_LIMIT
-        if today >= settings.daily_limit:
-            return Refusal.DAILY_LIMIT
-        today_all = conn.execute(
-            "SELECT COUNT(*) FROM sms_sends WHERE sent_at > ?", (yesterday,)
-        ).fetchone()[0]
-        return (
-            Refusal.DAILY_LIMIT_ALL if today_all >= settings.daily_limit_all else None
+        if kind == ALERT and phone is None:
+            return None  # today's limit may well be over when a seat opens
+        daily_limit, daily_limit_all = (
+            (settings.daily_limit, settings.daily_limit_all)
+            if kind == ALERT
+            else (settings.sign_in_limit, settings.sign_in_limit_all)
         )
 
+        yesterday = time.time() - DAY_SECONDS
+        total, today = conn.execute(
+            "SELECT COUNT(*), COALESCE(SUM(sent_at > ?), 0) FROM sms_sends "
+            "WHERE person = ? AND kind = ?",
+            (yesterday, address_id(phone or ""), kind),
+        ).fetchone()
+        if kind == ALERT and total >= settings.total_limit:
+            return Refusal.TOTAL_LIMIT
+        if today >= daily_limit:
+            return Refusal.DAILY_LIMIT
+        today_all = conn.execute(
+            "SELECT COUNT(*) FROM sms_sends WHERE sent_at > ? AND kind = ?",
+            (yesterday, kind),
+        ).fetchone()[0]
+        return Refusal.DAILY_LIMIT_ALL if today_all >= daily_limit_all else None
+
     def refusal(
-        self, phone: str | None, settings: SmsSettings, balance: Balance
+        self,
+        phone: str | None,
+        settings: SmsSettings,
+        balance: Balance,
+        kind: str = ALERT,
     ) -> Refusal | None:
         """Why no text can be sent now, to this number or, without one, to anybody."""
         with self._transaction() as conn:
-            return self._refusal(conn, phone, settings, balance)
+            return self._refusal(conn, phone, settings, balance, kind)
+
+    @staticmethod
+    def _record(
+        conn: sqlite3.Connection, phone: str, settings: SmsSettings, kind: str
+    ) -> int:
+        return conn.execute(
+            "INSERT INTO sms_sends (kind, person, cost, sent_at) VALUES (?, ?, ?, ?)",
+            (kind, address_id(phone), settings.cost_per_text, time.time()),
+        ).lastrowid
 
     def reserve(
         self,
@@ -170,7 +193,7 @@ class SmsStorage:
         can't lead to the same text again. Returns an id for settle() and release().
         """
         with self._transaction() as conn:
-            if refusal := self._refusal(conn, phone, settings, balance):
+            if refusal := self._refusal(conn, phone, settings, balance, ALERT):
                 return refusal
             now = _now_iso()
             conn.execute(
@@ -179,14 +202,32 @@ class SmsStorage:
                 f"WHERE status = ? AND id IN ({_marks(text_only_ids)})",
                 (NOTIFIED, now, now, PENDING_TEXT, *text_only_ids),
             )
-            return conn.execute(
-                "INSERT INTO sms_sends (kind, person, cost, sent_at) "
-                "VALUES ('alert', ?, ?, ?)",
-                (address_id(phone), settings.cost_per_text, time.time()),
-            ).lastrowid
+            return self._record(conn, phone, settings, ALERT)
+
+    def reserve_code(
+        self, phone: str, code: str, settings: SmsSettings, balance: Balance
+    ) -> int | Refusal:
+        """
+        Records a text with a sign-in code before it is sent, like reserve(), and makes
+        the code valid. Only for a number that is on a stored watch, now or earlier:
+        anything else would let people send texts to any number.
+        """
+        person = RequestStorage.phone_person(phone)
+        with self._transaction() as conn:
+            if not conn.execute(
+                f"SELECT 1 FROM {WATCHES} WHERE email = ? OR phone = ? LIMIT 1",
+                (person, phone),
+            ).fetchone():
+                return Refusal.NO_WATCHES
+            if refusal := self._refusal(conn, phone, settings, balance, CODE):
+                return refusal
+            RequestStorage.insert_auth_token(
+                conn, person, phone_code_token(phone, code), AUTH_TOKEN_EXPIRY_MINUTES
+            )
+            return self._record(conn, phone, settings, CODE)
 
     def settle(self, reservation: int, cost: int):
-        """Corrects the cost of a text that was sent."""
+        """Corrects the cost of a text. It still counts towards the limits."""
         with self._transaction() as conn:
             conn.execute(
                 "UPDATE sms_sends SET cost = ? WHERE id = ?", (cost, reservation)
@@ -254,15 +295,7 @@ class SmsStorage:
         that, and pending ones without get the given status.
         """
         with self._transaction() as conn:
-            conn.execute(
-                f"UPDATE {WATCHES} SET status = ? WHERE phone = ? AND status = ?",
-                (status, phone, PENDING_TEXT),
-            )
-            conn.execute(
-                f"UPDATE {WATCHES} SET phone = NULL, phone_agreed_at = NULL "
-                "WHERE phone = ?",
-                (phone,),
-            )
+            conn.execute(RequestStorage.LEAVE_ALL_WATCHES, (status, phone))
             conn.execute(
                 "DELETE FROM sms_numbers WHERE person = ?", (address_id(phone),)
             )

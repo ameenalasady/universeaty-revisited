@@ -1,5 +1,5 @@
 # src/timetable_checker/sms_settings.py
-"""Settings for text message alerts. See backend/SMS_SETUP.md."""
+"""Settings for text messages. See backend/SMS_SETUP.md."""
 
 import os
 import re
@@ -25,12 +25,15 @@ class SmsSettings:
     cost_per_text: int
     # Texts stop when the Twilio balance falls below this
     min_balance: int
-    # Texts to one number in 24 hours and in total, and to everyone in 24 hours
+    # Alerts to one number in 24 hours and in total, and to everyone in 24 hours
     daily_limit: int
     total_limit: int
     daily_limit_all: int
     # Pending watches that can have the same number
     watch_limit: int
+    # Sign-in codes to one number and to everyone, in 24 hours
+    sign_in_limit: int
+    sign_in_limit_all: int
 
     def __repr__(self) -> str:
         return "SmsSettings(...)"  # keeps the secret out of logs and tracebacks
@@ -89,6 +92,8 @@ def load_sms_settings(
         total_limit=count("SMS_TOTAL_LIMIT", 15),
         daily_limit_all=count("SMS_DAILY_LIMIT_ALL", 100),
         watch_limit=count("SMS_WATCH_LIMIT", 2),
+        sign_in_limit=count("SMS_SIGN_IN_LIMIT", 3),
+        sign_in_limit_all=count("SMS_SIGN_IN_LIMIT_ALL", 30),
     )
     if not any(v.strip() for k, v in env.items() if k.startswith("TWILIO_")):
         return None, []  # not set up, which is fine

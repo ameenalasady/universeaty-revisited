@@ -35,7 +35,7 @@ class PhoneWatchLimitError(InvalidInputError):
         advice = (
             "Leave out the number to watch all sections by email."
             if bulk
-            else "Enter your email address too."
+            else "Enter your email address too, or free a place on the Manage page."
         )
         super().__init__(
             f"Texts cover up to {limit} active watches at a time. {advice}"
