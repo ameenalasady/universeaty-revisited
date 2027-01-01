@@ -38,3 +38,8 @@ def normalize_canadian_number(raw: object) -> str | None:
 def mask_number(phone: str) -> str:
     """A phone number for the logs."""
     return f"***{phone[-2:]}"
+
+
+def describe_contacts(email: str | None, phone: str | None) -> str:
+    """Who a watch is for, for the logs."""
+    return " + ".join(filter(None, [email, phone and mask_number(phone)]))

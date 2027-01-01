@@ -3,8 +3,10 @@
 import concurrent.futures
 import contextlib
 import copy
+import itertools
 import json
 import logging
+import math
 import queue
 import random
 import re
@@ -47,6 +49,7 @@ from .exceptions import (
     TermFinishedError,
     TermNotFoundError,
 )
+from .phone_numbers import describe_contacts
 from .request_storage import RequestStorage
 from .sms_alerts import SmsAlerts
 from .terms import is_term_finished
@@ -84,52 +87,103 @@ def _format_timeblocks_for_email(timeblocks: list[dict[str, Any]] | None) -> str
     return " | ".join(f"{day} {', '.join(times)}" for day, times in grouped.items())
 
 
+class _TextAlert:
+    """
+    What to text one number in one check cycle. It is handed over once nothing can be
+    added to it: when the cycle has no more watches with the number and every email it
+    follows is finished.
+    """
+
+    def __init__(self, phone: str, send: Callable[[str, list[dict[str, Any]]], None]):
+        self._phone = phone
+        self._send = send
+        self._openings: list[dict[str, Any]] = []
+        self._unfinished = 1  # the cycle itself
+        self._lock = threading.Lock()
+
+    def wait_for_email(self):
+        with self._lock:
+            self._unfinished += 1
+
+    def finish(self, openings: list[dict[str, Any]]):
+        """Ends the wait for an email, or for the cycle, and adds what it leads to."""
+        with self._lock:
+            self._openings += openings
+            self._unfinished -= 1
+            is_ready = not self._unfinished and self._openings
+        if is_ready:
+            self._send(self._phone, self._openings)
+
+
 class _AlertBatch:
     """
     Collects the openings found in one check cycle and hands them over as one alert per
-    email address.
+    email address and one text per number.
 
-    Groups of courses are fetched one after another, so an address's alert is handed over
-    as soon as no later group in the cycle has a watch for it, rather than at the end of
-    the cycle.
+    Groups of courses are fetched one after another, so an alert is handed over as soon
+    as no later group in the cycle has a watch for its address, rather than at the end
+    of the cycle.
     """
 
     def __init__(
         self,
         requests_by_group: list[list[dict[str, Any]]],
-        queue_alert: Callable[[str, list[dict[str, Any]]], set[int]],
+        queue_alert: Callable[
+            [str, list[dict[str, Any]], dict[int, _TextAlert]], set[int]
+        ],
+        send_text: Callable[[str, list[dict[str, Any]]], None],
     ):
         """
         Args:
             requests_by_group: The pending requests of each group, in the order the
                                groups will be checked.
-            queue_alert: Queues one alert and returns the request IDs it took care of.
+            queue_alert: Queues one email, with the text that follows it for each
+                         request ID, and returns the request IDs it took care of.
+            send_text: Queues one text.
         """
-        self._last_group_index = {
-            request["email"]: index
-            for index, requests_in_group in enumerate(requests_by_group)
-            for request in requests_in_group
-        }
+        self._last_group_index: dict[str | None, int] = {}
+        for index, requests_in_group in enumerate(requests_by_group):
+            for request in requests_in_group:
+                self._last_group_index[request["email"]] = index
+                self._last_group_index[request["phone"]] = index
+        for request in itertools.chain.from_iterable(requests_by_group):
+            if request["email"] and request["phone"]:
+                self._last_group_index[request["phone"]] = max(
+                    self._last_group_index[request["phone"]],
+                    self._last_group_index[request["email"]],
+                )
         self._queue_alert = queue_alert
+        self._send_text = send_text
         self._openings: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        self._text_only: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        self._texts: dict[str, _TextAlert] = {}
+        self._texts_by_id: dict[int, _TextAlert] = {}
         self.queued_ids: set[int] = set()
 
-    def add(self, email: str, opening: dict[str, Any]):
-        self._openings[email].append(opening)
+    def add(self, email: str | None, phone: str | None, opening: dict[str, Any]):
+        """Needs an email address, a number or both."""
+        if phone:
+            text = self._texts.setdefault(phone, _TextAlert(phone, self._send_text))
+            self._texts_by_id[opening["request_id"]] = text
+        if email:
+            self._openings[email].append(opening)
+        else:
+            self._text_only[phone].append(opening)
 
-    def send_ready(self, next_group_index: int):
+    def send_ready(self, next_group_index: float):
         """Hands over the alerts that the remaining groups can't add anything to."""
         for email in list(self._openings):
             if self._last_group_index[email] < next_group_index:
-                self._send(email)
+                self.queued_ids |= self._queue_alert(
+                    email, self._openings.pop(email), self._texts_by_id
+                )
+        for phone in list(self._texts):
+            if self._last_group_index[phone] < next_group_index:
+                self._texts.pop(phone).finish(self._text_only.pop(phone, []))
 
     def close(self):
         """Hands over everything that is left."""
-        for email in list(self._openings):
-            self._send(email)
-
-    def _send(self, email: str):
-        self.queued_ids |= self._queue_alert(email, self._openings.pop(email))
+        self.send_ready(math.inf)
 
 
 # --- McMaster Timetable Orchestrator Client Class ---
@@ -330,8 +384,21 @@ class McMasterTimetableClient:
             log.warning(f"Watch request failed: Term '{term['name']}' is finished.")
             raise TermFinishedError(term["name"])
 
+    def _require_contact(self, email: str | None, phone: str | None):
+        """Raises an error if there is no email address or number, or a bad address."""
+        if not (email or phone) or (
+            email and not re.match(r"[^@]+@[^@]+\.[^@]+", email)
+        ):
+            log.warning("Watch request failed validation: bad or missing contact.")
+            raise InvalidInputError("Invalid email format provided.")
+
     def add_course_watch_request(
-        self, email: str, term_id: str, course_code: str, section_key: str
+        self,
+        email: str | None,
+        term_id: str,
+        course_code: str,
+        section_key: str,
+        phone: str | None = None,
     ) -> tuple[str, int]:
         """
         Validates and adds/updates a request to watch a specific course section.
@@ -340,16 +407,17 @@ class McMasterTimetableClient:
         to save the request.
 
         Args:
-            email: The user's email address for notifications.
+            email: The user's email address for notifications, or None for texts only.
             term_id: The term ID containing the course.
             course_code: The course code (e.g., "COMPSCI 1JC3").
             section_key: The unique identifier for the specific section (e.g., "LEC_12345_C01").
+            phone: The number to text, as normalize_canadian_number returns it.
 
         Returns:
             A tuple: (str message, int request_id) indicating successful outcome.
 
         Raises:
-            InvalidInputError: If email format is invalid.
+            InvalidInputError: If email format is invalid, or there is no contact at all.
             TermNotFoundError: If term_id is not found in cached terms.
             TermFinishedError: If the term is over.
             DataNotReadyError: If course list for the term hasn't been loaded yet.
@@ -362,14 +430,11 @@ class McMasterTimetableClient:
             TimetableCheckerBaseError: For other unexpected errors during the process.
         """
         log.info(
-            f"Processing watch request: Email={email}, Term={term_id}, Course={course_code}, SectionKey={section_key}"
+            f"Processing watch request: For={describe_contacts(email, phone)}, Term={term_id}, Course={course_code}, SectionKey={section_key}"
         )
 
         # --- Basic Input Validation ---
-        if not re.match(r"[^@]+@[^@]+\.[^@]+", email):
-            msg = "Invalid email format provided."
-            log.warning(f"Watch request failed validation: {msg} (Email: {email})")
-            raise InvalidInputError(msg)
+        self._require_contact(email, phone)
 
         # --- Validation using internal caches ---
         self._require_watchable_term(term_id)
@@ -461,6 +526,7 @@ class McMasterTimetableClient:
                 course_code=course_code,
                 section_key=section_key,
                 section_display=section_display_name,
+                phone=phone,
             )
             log.info(
                 f"Request processed successfully by storage. Message: '{success_message}', ID: {request_id}"
@@ -484,22 +550,22 @@ class McMasterTimetableClient:
             ) from unexpected_err
 
     def add_batch_course_watch_request(
-        self, email: str, term_id: str, course_code: str, section_keys: list[str]
+        self,
+        email: str | None,
+        term_id: str,
+        course_code: str,
+        section_keys: list[str],
+        phone: str | None = None,
     ) -> tuple[list[str], list[int]]:
         """
         Validates and adds/updates multiple watch requests for a course.
         """
         log.info(
-            f"Processing batch watch request: Email={email}, Term={term_id}, Course={course_code}, Sections={len(section_keys)}"
+            f"Processing batch watch request: For={describe_contacts(email, phone)}, Term={term_id}, Course={course_code}, Sections={len(section_keys)}"
         )
 
         # --- Basic Input Validation ---
-        if not re.match(r"[^@]+@[^@]+\.[^@]+", email):
-            msg = "Invalid email format provided."
-            log.warning(
-                f"Batch watch request failed validation: {msg} (Email: {email})"
-            )
-            raise InvalidInputError(msg)
+        self._require_contact(email, phone)
 
         if not section_keys:
             raise InvalidInputError("No section keys provided.")
@@ -575,6 +641,7 @@ class McMasterTimetableClient:
             term_id=term_id,
             course_code=course_code,
             sections_data=valid_sections_to_add,
+            phone=phone,
         )
 
     def _check_watched_courses(self):
@@ -592,6 +659,7 @@ class McMasterTimetableClient:
         - Keeps requests PENDING if their course is missing from a successful fetch.
         - Marks requests as ERROR if their specific section is missing from a found course.
         - Marks requests as ERROR if the email recipient is permanently invalid.
+        - Keeps requests with only a number PENDING while texts can't be sent.
         - Leaves requests PENDING if their group failed or was skipped.
         """
         log.info("Starting periodic check for watched courses...")
@@ -690,7 +758,7 @@ class McMasterTimetableClient:
         fetch_start_time = time.monotonic()
         fetched_groups = failed_groups = failed_in_a_row = covered_courses = 0
 
-        alerts = _AlertBatch(requests_by_group, self._queue_alert)
+        alerts = _AlertBatch(requests_by_group, self._queue_alert, self.sms.alert)
         # closing() queues the remaining alerts even if something below raises
         with (
             contextlib.closing(alerts),
@@ -800,7 +868,7 @@ class McMasterTimetableClient:
                     course_code = req["course_code"]
                     section_key = req["section_key"]
                     section_display = req["section_display"]
-                    email = req["email"]
+                    email, phone = req["email"], req["phone"]
 
                     # CHECK 2: Course in details?
                     if (
@@ -865,7 +933,10 @@ class McMasterTimetableClient:
                             except ValueError:
                                 pass
 
-                        if email_utils.is_smtp_circuit_open():
+                        if not email and not self._can_text(phone):
+                            continue  # without a log line, as this can go on for days
+
+                        if email and email_utils.is_smtp_circuit_open():
                             log.warning(
                                 f"SMTP circuit open — skipping notification queue "
                                 f"for request {req_id} this cycle."
@@ -873,12 +944,13 @@ class McMasterTimetableClient:
                             continue
 
                         log.info(
-                            f"Open seats ({current_open_seats}) for {course_code}! Preparing alert for {email} (ID: {req_id})."
+                            f"Open seats ({current_open_seats}) for {course_code}! Preparing alert for {describe_contacts(email, phone)} (ID: {req_id})."
                         )
 
                         try:
                             alerts.add(
                                 email,
+                                phone,
                                 {
                                     "request_id": req_id,
                                     "course_code": course_code,
@@ -952,10 +1024,24 @@ class McMasterTimetableClient:
             f"covered in {fetch_duration:.1f}s."
         )
 
-    def _queue_alert(self, email: str, openings: list[dict[str, Any]]) -> set[int]:
+    def _can_text(self, phone: str) -> bool:
+        """Whether an alert that is only a text can go out now. Never raises."""
+        try:
+            return not self.sms.must_wait(phone)
+        except Exception:
+            log.exception("Could not check whether a text can be sent.")
+            return False
+
+    def _queue_alert(
+        self,
+        email: str,
+        openings: list[dict[str, Any]],
+        texts: dict[int, _TextAlert],
+    ) -> set[int]:
         """
         Queues one alert for all of an address's openings, leaving out any request that
-        is already queued or being sent from a previous cycle.
+        is already queued or being sent from a previous cycle. `texts` has the text that
+        follows the email, for the requests with a number.
 
         Returns:
             The IDs of all the given requests, since each is now with a worker.
@@ -967,10 +1053,15 @@ class McMasterTimetableClient:
             self._in_flight_req_ids.update(o["request_id"] for o in new_openings)
 
         if new_openings:
+            new_ids = [o["request_id"] for o in new_openings]
+            texts = {id_: texts[id_] for id_ in new_ids if id_ in texts}
+            for text in set(texts.values()):
+                text.wait_for_email()
             self.notification_queue.put(
                 {
                     "email": email,
                     "openings": new_openings,
+                    "texts": texts,
                     "check_time_str": datetime.now(UTC).strftime(
                         "%Y-%m-%d %H:%M:%S UTC"
                     ),
@@ -1380,7 +1471,8 @@ class McMasterTimetableClient:
         Background thread that pulls alerts from the queue, sends them over a
         persistent, reused SMTP connection, and updates the database status and backoff
         bookkeeping of every request in them.
-        Task shape: {'email': str, 'openings': list[dict], 'check_time_str': str}
+        Task shape: {'email': str, 'openings': list[dict], 'texts': dict[int, _TextAlert],
+        'check_time_str': str}
         """
         sender = email_utils.PersistentSmtpSender()
         try:
@@ -1389,8 +1481,9 @@ class McMasterTimetableClient:
                 if task is None:  # Sentinel value for shutdown
                     self.notification_queue.task_done()
                     break
+                emailed = []
                 try:
-                    self._send_alert(sender, task)
+                    emailed = self._send_alert(sender, task)
                 except Exception:
                     log.exception("Unexpected error in notification worker loop.")
                 finally:
@@ -1398,16 +1491,27 @@ class McMasterTimetableClient:
                         self._in_flight_req_ids.difference_update(
                             o["request_id"] for o in task["openings"]
                         )
+                    for text in set(task["texts"].values()):
+                        text.finish(
+                            [
+                                o
+                                for o in emailed
+                                if task["texts"].get(o["request_id"]) is text
+                            ]
+                        )
                     self.notification_queue.task_done()
         finally:
             sender.close()
 
     def _send_alert(
         self, sender: email_utils.PersistentSmtpSender, task: dict[str, Any]
-    ):
+    ) -> list[dict[str, Any]]:
         """
         Sends one alert and records the outcome for each request in it. If the send
         fails, they all stay pending and back off, so the next attempt is for all of them.
+
+        Returns:
+            The openings that were emailed.
         """
         email = task["email"]
 
@@ -1419,7 +1523,7 @@ class McMasterTimetableClient:
         openings = [o for o in task["openings"] if o["request_id"] in pending_ids]
         if not openings:
             log.info("Notification worker: nothing in this alert is pending; skipped.")
-            return
+            return []
         req_ids = [o["request_id"] for o in openings]
 
         stop_token = alert_links.create_stop_token(email)
@@ -1428,7 +1532,7 @@ class McMasterTimetableClient:
         )
         if not email_content:
             log.error(f"Email generation failed for requests {req_ids}")
-            return
+            return []
         subject, html_body, text_body = email_content
 
         try:
@@ -1447,7 +1551,7 @@ class McMasterTimetableClient:
             self.storage.update_request_statuses(
                 notified_ids=[], error_ids=req_ids, checked_ids=[]
             )
-            return
+            return []
         except Exception as send_err:
             log.warning(
                 f"Notification worker: transient error sending email for requests {req_ids} to '{email}': {send_err}"
@@ -1464,13 +1568,12 @@ class McMasterTimetableClient:
             log.info(
                 f"Notification worker: marked request {req_ids[0]} as notified{others}."
             )
-            self.sms.alert(email, openings)
         elif email_utils.is_sending_limit_reached():
             # Not about this alert, so it doesn't use up the requests' attempts
             log.warning(
                 f"Notification worker: sending limit reached, requests {req_ids} stay pending."
             )
-            return
+            return []
         else:
             # Leave the requests pending; the check loop retries on its own schedule
             log.warning(
@@ -1478,6 +1581,7 @@ class McMasterTimetableClient:
             )
         for req_id in req_ids:
             self.storage.record_notify_attempt(req_id, success=success)
+        return openings if success else []
 
     def shutdown(self):
         """Gracefully stops all background threads and drains the notification queue."""
