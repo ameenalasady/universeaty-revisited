@@ -12,56 +12,22 @@ import {
 } from "recharts";
 
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { ChartTooltip } from "@/components/ChartTooltip";
 import type { DbOverview, LogStats } from "@/utils/api";
+import { formatTime } from "@/lib/format";
 
 interface ChartsSectionProps {
   overview: DbOverview | null;
   logStats: LogStats | null;
 }
 
-const tooltipStyle = {
-  backgroundColor: "hsl(0, 0%, 9%)",
-  border: "1px solid rgba(255,255,255,0.1)",
-  borderRadius: "8px",
-  fontSize: "12px",
-  fontFamily: "Montserrat, sans-serif",
-};
-
-function ChartTooltip({
-  active,
-  payload,
-  label,
-}: {
-  active?: boolean;
-  payload?: { name: string; value: number; color: string }[];
-  label?: string;
-}) {
-  if (!active || !payload || payload.length === 0) return null;
-  return (
-    <div style={tooltipStyle} className="p-2.5 shadow-xl">
-      <div className="mb-1 font-semibold">{label}</div>
-      {payload.map((entry) => (
-        <div key={entry.name} className="flex items-center gap-2 text-xs">
-          <span
-            className="inline-block h-2 w-2 rounded-full"
-            style={{ backgroundColor: entry.color }}
-          />
-          <span className="text-muted-foreground">{entry.name}:</span>
-          <span className="font-bold">{entry.value.toLocaleString()}</span>
-        </div>
-      ))}
-    </div>
-  );
-}
-
 export const ChartsSection: React.FC<ChartsSectionProps> = ({ overview, logStats }) => {
   const series = overview?.daily_series ?? [];
 
-  const trafficData = logStats
-    ? Object.entries(logStats.lines_per_hour)
-        .sort(([a], [b]) => a.localeCompare(b))
-        .map(([hour, lines]) => ({ hour: `${hour}:00`, lines }))
-    : [];
+  const trafficData = (logStats?.lines_per_hour ?? []).map(({ start, lines }) => ({
+    hour: formatTime(start),
+    lines,
+  }));
 
   const statusColor: Record<string, string> = {
     "2xx": "#4ade80",
@@ -109,7 +75,7 @@ export const ChartsSection: React.FC<ChartsSectionProps> = ({ overview, logStats
           ) : (
             <div className="h-[200px] w-full">
               <ResponsiveContainer width="100%" height="100%">
-                <AreaChart data={series} margin={{ top: 4, right: 4, bottom: 0, left: -18 }}>
+                <AreaChart data={series} margin={{ top: 4, right: 4, bottom: 0, left: -8 }}>
                   <defs>
                     <linearGradient id="openGradient" x1="0" y1="0" x2="0" y2="1">
                       <stop offset="30%" stopColor="hsl(142, 71%, 45%)" stopOpacity={0.5} />
@@ -152,7 +118,7 @@ export const ChartsSection: React.FC<ChartsSectionProps> = ({ overview, logStats
           ) : (
             <div className="h-[200px] w-full">
               <ResponsiveContainer width="100%" height="100%">
-                <BarChart data={series} margin={{ top: 4, right: 4, bottom: 0, left: -18 }}>
+                <BarChart data={series} margin={{ top: 4, right: 4, bottom: 0, left: -8 }}>
                   <CartesianGrid stroke={gridStroke} vertical={false} />
                   <XAxis
                     dataKey="date"
@@ -194,18 +160,24 @@ export const ChartsSection: React.FC<ChartsSectionProps> = ({ overview, logStats
           <CardTitle className="text-sm font-bold tracking-tight">Log Traffic</CardTitle>
           <CardDescription>
             {logStats
-              ? `${logStats.requests.total.toLocaleString()} API requests · ${logStats.requests.errors_4xx} 4xx · ${logStats.requests.errors_5xx} 5xx · p95 ${logStats.requests.p95_ms ?? "—"}ms`
-              : "Lines per hour, last 24h"}
+              ? `Last 24 hours: ${logStats.requests.total.toLocaleString()} API requests · ${logStats.requests.errors_4xx} 4xx · ${logStats.requests.errors_5xx} 5xx · p95 ${logStats.requests.p95_ms === null ? "—" : `${Math.round(logStats.requests.p95_ms)}ms`}`
+              : "Lines per hour, last 24 hours"}
           </CardDescription>
         </CardHeader>
         <CardContent>
           {trafficData.length === 0 ? (
-            <div className="h-[200px] animate-pulse rounded-lg bg-muted/30" />
+            logStats ? (
+              <p className="flex h-[200px] items-center justify-center text-sm text-muted-foreground">
+                The log has nothing from the last 24 hours.
+              </p>
+            ) : (
+              <div className="h-[200px] animate-pulse rounded-lg bg-muted/30" />
+            )
           ) : (
             <div className="flex flex-col gap-3">
               <div className="h-[150px] w-full">
                 <ResponsiveContainer width="100%" height="100%">
-                  <AreaChart data={trafficData} margin={{ top: 4, right: 4, bottom: 0, left: -18 }}>
+                  <AreaChart data={trafficData} margin={{ top: 4, right: 4, bottom: 0, left: -8 }}>
                     <defs>
                       <linearGradient id="logGradient" x1="0" y1="0" x2="0" y2="1">
                         <stop offset="30%" stopColor="hsl(217, 91%, 60%)" stopOpacity={0.4} />
@@ -218,7 +190,7 @@ export const ChartsSection: React.FC<ChartsSectionProps> = ({ overview, logStats
                       tick={tickStyle}
                       tickLine={false}
                       axisLine={false}
-                      interval={2}
+                      minTickGap={24}
                     />
                     <YAxis tick={tickStyle} tickLine={false} axisLine={false} width={48} />
                     <Tooltip content={<ChartTooltip />} />

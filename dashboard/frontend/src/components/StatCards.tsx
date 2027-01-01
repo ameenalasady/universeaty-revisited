@@ -17,12 +17,13 @@ interface StatCardsProps {
 }
 
 interface StatDef {
-  key: keyof DbOverview | "pending" | "notified" | "error" | "cancelled";
+  key: string;
   label: string;
   icon: React.ReactNode;
   iconClass: string;
   getValue: (ov: DbOverview) => string;
-  sub?: (ov: DbOverview) => string;
+  /** Short lines under the number. Empty ones are left out. */
+  sub?: (ov: DbOverview) => string[];
 }
 
 const stats: StatDef[] = [
@@ -39,7 +40,12 @@ const stats: StatDef[] = [
     icon: <AlarmClock className="h-4 w-4" />,
     iconClass: "text-yellow-400",
     getValue: (ov) => ov.status_counts.pending.toLocaleString(),
-    sub: (ov) => (ov.oldest_pending_at ? `oldest ${timeAgo(ov.oldest_pending_at)}` : ""),
+    sub: (ov) => [
+      ov.status_counts.term_ended > 0
+        ? `+${ov.status_counts.term_ended.toLocaleString()} term ended`
+        : "",
+      ov.oldest_pending_at ? `oldest ${timeAgo(ov.oldest_pending_at)}` : "",
+    ],
   },
   {
     key: "notified",
@@ -47,7 +53,7 @@ const stats: StatDef[] = [
     icon: <CheckCircle2 className="h-4 w-4" />,
     iconClass: "text-green-400",
     getValue: (ov) => ov.status_counts.notified.toLocaleString(),
-    sub: (ov) => `+${ov.notified_24h} today`,
+    sub: (ov) => [`+${ov.notified_24h} in 24h`],
   },
   {
     key: "error",
@@ -69,7 +75,10 @@ const stats: StatDef[] = [
     icon: <Users className="h-4 w-4" />,
     iconClass: "text-blue-400",
     getValue: (ov) => ov.unique_users.toLocaleString(),
-    sub: (ov) => `${ov.auth_tokens_24h} logins 24h`,
+    sub: (ov) => [
+      ov.phone_only_users > 0 ? `${ov.phone_only_users} by phone only` : "",
+      `${ov.auth_tokens_24h} sign-in codes 24h`,
+    ],
   },
   {
     key: "watched_courses",
@@ -77,7 +86,7 @@ const stats: StatDef[] = [
     icon: <ListTodo className="h-4 w-4" />,
     iconClass: "text-purple-400",
     getValue: (ov) => ov.watched_courses.toLocaleString(),
-    sub: (ov) => `${ov.terms_with_watches} terms`,
+    sub: (ov) => [`${ov.terms_with_watches} terms`],
   },
   {
     key: "total_snapshots",
@@ -85,7 +94,7 @@ const stats: StatDef[] = [
     icon: <Database className="h-4 w-4" />,
     iconClass: "text-teal-400",
     getValue: (ov) => ov.total_snapshots.toLocaleString(),
-    sub: (ov) => `${ov.openings_7d.toLocaleString()} openings 7d`,
+    sub: (ov) => [`${ov.openings_7d.toLocaleString()} openings 7d`],
   },
 ];
 
@@ -114,11 +123,14 @@ export const StatCards: React.FC<StatCardsProps> = ({ overview }) => {
           <span className="text-xl font-bold leading-none tracking-tight">
             {stat.getValue(overview)}
           </span>
-          {stat.sub && (
-            <span className="text-[11px] font-medium text-muted-foreground">
-              {stat.sub(overview)}
-            </span>
-          )}
+          {stat
+            .sub?.(overview)
+            .filter(Boolean)
+            .map((line) => (
+              <span key={line} className="text-[11px] font-medium text-muted-foreground">
+                {line}
+              </span>
+            ))}
         </div>
       ))}
     </div>

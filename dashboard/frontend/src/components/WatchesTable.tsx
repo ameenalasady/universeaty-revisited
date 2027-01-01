@@ -7,6 +7,7 @@ import {
   Copy,
   Download,
   Loader2,
+  Phone,
   RefreshCw,
   Search,
 } from "lucide-react";
@@ -32,29 +33,118 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { fetchWatches, type DbTop, type WatchRow, type WatchStatus } from "@/utils/api";
+import {
+  fetchWatches,
+  type DbOverview,
+  type DbTop,
+  type WatchContact,
+  type WatchRow,
+  type WatchStatus,
+} from "@/utils/api";
 import { formatDateTime, timeAgo } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
 interface WatchesTableProps {
   terms: DbTop["terms"] | null;
+  pendingContacts: DbOverview["pending_contacts"] | null;
 }
 
-const STATUS_OPTIONS: { value: WatchStatus; label: string }[] = [
-  { value: "pending", label: "Pending" },
-  { value: "notified", label: "Notified" },
-  { value: "error", label: "Error" },
-  { value: "cancelled", label: "Cancelled" },
-];
+const STATUS_LABELS: Record<WatchStatus, string> = {
+  pending: "Pending",
+  term_ended: "Term ended",
+  notified: "Notified",
+  error: "Error",
+  cancelled: "Cancelled",
+};
+
+const CONTACT_LABELS: Record<WatchContact, string> = {
+  email: "Email only",
+  phone: "Phone only",
+  both: "Both",
+};
 
 const statusBadgeClass: Record<WatchStatus, string> = {
   pending: "border-yellow-500/25 bg-yellow-500/10 text-yellow-400",
+  term_ended: "border-border/60 bg-muted/30 text-muted-foreground",
   notified: "border-green-500/25 bg-green-500/10 text-green-400",
   error: "border-red-500/25 bg-red-500/10 text-red-400",
   cancelled: "border-border/60 bg-muted/30 text-muted-foreground",
 };
 
 const PAGE_SIZE = 25;
+
+function FilterSelect({
+  label,
+  value,
+  options,
+  onChange,
+}: {
+  /** What is shown while nothing is filtered, like "All terms" */
+  label: string;
+  value: string;
+  options: { value: string; label: string }[];
+  onChange: (value: string) => void;
+}) {
+  return (
+    <Select value={value} onValueChange={onChange}>
+      <SelectTrigger className="w-[150px]" aria-label={label}>
+        <SelectValue placeholder={label} />
+      </SelectTrigger>
+      <SelectContent>
+        <SelectItem value="">{label}</SelectItem>
+        {options.map((option) => (
+          <SelectItem key={option.value} value={option.value}>
+            {option.label}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
+  );
+}
+
+function toOptions(labels: Record<string, string>) {
+  return Object.entries(labels).map(([value, label]) => ({ value, label }));
+}
+
+function PhoneDigits({ row }: { row: WatchRow }) {
+  return (
+    <span
+      className="inline-flex items-center gap-1.5 text-sm text-muted-foreground"
+      title={row.phone_digits ? undefined : "The number is deleted when a watch is over"}
+    >
+      <Phone className="h-3 w-3 shrink-0" />
+      {row.phone_digits ? `···${row.phone_digits}` : "Deleted number"}
+    </span>
+  );
+}
+
+function EmailButton({ email, onCopy }: { email: string; onCopy: (email: string) => void }) {
+  return (
+    <button
+      type="button"
+      onClick={(e) => {
+        e.stopPropagation();
+        onCopy(email);
+      }}
+      className="group inline-flex max-w-full items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground"
+      title={email}
+    >
+      <span className="truncate">{email}</span>
+      <Copy className="h-3 w-3 shrink-0 opacity-0 transition-opacity group-hover:opacity-60" />
+    </button>
+  );
+}
+
+function Detail({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <div>
+      <span className="text-[10px] font-bold tracking-wider text-muted-foreground uppercase">
+        {label}
+      </span>
+      <div className="font-mono">{children}</div>
+    </div>
+  );
+}
 
 function downloadCsv(rows: WatchRow[]) {
   const headers = [
@@ -63,6 +153,8 @@ function downloadCsv(rows: WatchRow[]) {
     "Course Code",
     "Section",
     "Email",
+    "Phone (last 2 digits)",
+    "Contact",
     "Status",
     "Created At",
     "Last Checked At",
@@ -75,8 +167,10 @@ function downloadCsv(rows: WatchRow[]) {
       r.term_id,
       r.course_code,
       r.section_display,
-      r.email,
-      r.status,
+      r.email ?? "",
+      r.phone_digits ?? "",
+      CONTACT_LABELS[r.contact],
+      STATUS_LABELS[r.status] ?? r.status,
       r.created_at,
       r.last_checked_at ?? "",
       r.notified_at ?? "",
@@ -94,7 +188,7 @@ function downloadCsv(rows: WatchRow[]) {
   URL.revokeObjectURL(url);
 }
 
-export const WatchesTable: React.FC<WatchesTableProps> = ({ terms }) => {
+export const WatchesTable: React.FC<WatchesTableProps> = ({ terms, pendingContacts }) => {
   const [data, setData] = useState<{
     watches: WatchRow[];
     total: number;
@@ -104,6 +198,7 @@ export const WatchesTable: React.FC<WatchesTableProps> = ({ terms }) => {
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState("");
   const [status, setStatus] = useState<WatchStatus | "">("");
+  const [contact, setContact] = useState<WatchContact | "">("");
   const [term, setTerm] = useState("");
   const [page, setPage] = useState(1);
   const [expanded, setExpanded] = useState<number | null>(null);
@@ -111,24 +206,17 @@ export const WatchesTable: React.FC<WatchesTableProps> = ({ terms }) => {
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const load = useCallback(
-    async (
-      opts: {
-        search?: string;
-        status?: string;
-        term?: string;
-        page?: number;
-        silent?: boolean;
-      } = {}
-    ) => {
+    async (opts: { page?: number; silent?: boolean } = {}) => {
       if (!opts.silent) setLoading(true);
       setError(null);
       try {
         const result = await fetchWatches({
           page: opts.page ?? page,
           limit: PAGE_SIZE,
-          search: opts.search ?? search,
-          status: (opts.status ?? status) as WatchStatus | "",
-          term: opts.term ?? term,
+          search,
+          status,
+          contact,
+          term,
         });
         setData(result);
         setPage(result.page);
@@ -139,7 +227,7 @@ export const WatchesTable: React.FC<WatchesTableProps> = ({ terms }) => {
         setLoading(false);
       }
     },
-    [page, search, status, term]
+    [page, search, status, contact, term]
   );
 
   useEffect(() => {
@@ -154,7 +242,7 @@ export const WatchesTable: React.FC<WatchesTableProps> = ({ terms }) => {
       if (debounceRef.current) clearTimeout(debounceRef.current);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [search, status, term]);
+  }, [search, status, contact, term]);
 
   const copyEmail = useCallback((email: string) => {
     navigator.clipboard.writeText(email).then(
@@ -172,49 +260,49 @@ export const WatchesTable: React.FC<WatchesTableProps> = ({ terms }) => {
       <CardHeader>
         <CardTitle className="text-sm font-bold tracking-tight">Watch Requests</CardTitle>
         <CardDescription className="flex flex-wrap items-center justify-between gap-3">
-          <span>
-            {data ? `${data.total.toLocaleString()} requests across all time` : "Querying SQLite…"}
-          </span>
+          <span>{data ? `${data.total.toLocaleString()} requests match` : "Querying SQLite…"}</span>
+          {pendingContacts && (
+            <span>
+              Pending now: {pendingContacts.email.toLocaleString()} by email,{" "}
+              {pendingContacts.phone.toLocaleString()} by phone,{" "}
+              {pendingContacts.both.toLocaleString()} by both
+            </span>
+          )}
         </CardDescription>
       </CardHeader>
 
-      <div className="flex flex-col gap-3 px-6 sm:flex-row sm:items-center">
+      <div className="flex flex-col gap-3 px-6 lg:flex-row lg:items-center">
         <div className="relative flex-1">
           <Search className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
           <Input
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search course code or email…"
+            placeholder="Course, email or last 2 digits…"
             className="pl-9"
           />
         </div>
         <div className="flex flex-wrap gap-2">
-          <Select value={status} onValueChange={(v) => setStatus(v as WatchStatus | "")}>
-            <SelectTrigger className="w-[140px]">
-              <SelectValue placeholder="All statuses" />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="">All statuses</SelectItem>
-              {STATUS_OPTIONS.map((opt) => (
-                <SelectItem key={opt.value} value={opt.value}>
-                  {opt.label}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-          <Select value={term} onValueChange={setTerm}>
-            <SelectTrigger className="w-[140px]">
-              <SelectValue placeholder="All terms" />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="">All terms</SelectItem>
-              {(terms ?? []).map((t) => (
-                <SelectItem key={t.term_id} value={t.term_id}>
-                  {t.term_id} ({t.watch_count})
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
+          <FilterSelect
+            label="All statuses"
+            value={status}
+            options={toOptions(STATUS_LABELS)}
+            onChange={(value) => setStatus(value as WatchStatus | "")}
+          />
+          <FilterSelect
+            label="All contacts"
+            value={contact}
+            options={toOptions(CONTACT_LABELS)}
+            onChange={(value) => setContact(value as WatchContact | "")}
+          />
+          <FilterSelect
+            label="All terms"
+            value={term}
+            options={(terms ?? []).map((t) => ({
+              value: t.term_id,
+              label: `${t.name}${t.finished ? ", ended" : ""} (${t.watch_count.toLocaleString()})`,
+            }))}
+            onChange={setTerm}
+          />
           <Button
             variant="outline"
             size="icon"
@@ -227,6 +315,7 @@ export const WatchesTable: React.FC<WatchesTableProps> = ({ terms }) => {
             variant="outline"
             size="sm"
             className="gap-2 font-semibold"
+            title="Download the rows on this page"
             disabled={selectedWatches.length === 0}
             onClick={() => downloadCsv(selectedWatches)}
           >
@@ -250,7 +339,7 @@ export const WatchesTable: React.FC<WatchesTableProps> = ({ terms }) => {
               <TableHead className="w-14">ID</TableHead>
               <TableHead>Course</TableHead>
               <TableHead>Section</TableHead>
-              <TableHead>Email</TableHead>
+              <TableHead>Contact</TableHead>
               <TableHead>Status</TableHead>
               <TableHead>Created</TableHead>
               <TableHead>Notified</TableHead>
@@ -297,23 +386,15 @@ export const WatchesTable: React.FC<WatchesTableProps> = ({ terms }) => {
                         {row.section_display}
                       </span>
                     </TableCell>
-                    <TableCell className="max-w-[220px] truncate">
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          copyEmail(row.email);
-                        }}
-                        className="group inline-flex max-w-full items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground"
-                        title={row.email}
-                      >
-                        <span className="truncate">{row.email}</span>
-                        <Copy className="h-3 w-3 shrink-0 opacity-0 transition-opacity group-hover:opacity-60" />
-                      </button>
+                    <TableCell className="max-w-[220px]">
+                      <div className="flex flex-col items-start gap-0.5">
+                        {row.email && <EmailButton email={row.email} onCopy={copyEmail} />}
+                        {(row.phone_digits || row.contact === "phone") && <PhoneDigits row={row} />}
+                      </div>
                     </TableCell>
                     <TableCell>
                       <Badge variant="outline" className={statusBadgeClass[row.status]}>
-                        {row.status}
+                        {STATUS_LABELS[row.status] ?? row.status}
                       </Badge>
                     </TableCell>
                     <TableCell className="text-xs text-muted-foreground">
@@ -348,44 +429,18 @@ export const WatchesTable: React.FC<WatchesTableProps> = ({ terms }) => {
                     <TableRow className="border-0 bg-muted/20 hover:bg-muted/20">
                       <TableCell colSpan={9} className="py-0">
                         <div className="grid grid-cols-2 gap-x-6 gap-y-1.5 px-6 py-3 text-xs sm:grid-cols-3">
-                          <div>
-                            <span className="text-[10px] font-bold tracking-wider text-muted-foreground uppercase">
-                              Term ID
-                            </span>
-                            <div className="font-mono">{row.term_id}</div>
-                          </div>
-                          <div>
-                            <span className="text-[10px] font-bold tracking-wider text-muted-foreground uppercase">
-                              Section Key
-                            </span>
-                            <div className="font-mono">{row.section_key}</div>
-                          </div>
-                          <div>
-                            <span className="text-[10px] font-bold tracking-wider text-muted-foreground uppercase">
-                              Last Checked
-                            </span>
-                            <div className="font-mono">{formatDateTime(row.last_checked_at)}</div>
-                          </div>
-                          <div>
-                            <span className="text-[10px] font-bold tracking-wider text-muted-foreground uppercase">
-                              Last Notify Attempt
-                            </span>
-                            <div className="font-mono">
-                              {formatDateTime(row.last_notify_attempt_at)}
-                            </div>
-                          </div>
-                          <div>
-                            <span className="text-[10px] font-bold tracking-wider text-muted-foreground uppercase">
-                              Notify Failures
-                            </span>
-                            <div className="font-mono">{row.notify_fail_count}</div>
-                          </div>
-                          <div>
-                            <span className="text-[10px] font-bold tracking-wider text-muted-foreground uppercase">
-                              Created
-                            </span>
-                            <div className="font-mono">{formatDateTime(row.created_at)}</div>
-                          </div>
+                          <Detail label="Term">
+                            {row.term_name} ({row.term_id})
+                          </Detail>
+                          <Detail label="Section Key">{row.section_key}</Detail>
+                          <Detail label="Last Checked">
+                            {formatDateTime(row.last_checked_at)}
+                          </Detail>
+                          <Detail label="Last Notify Attempt">
+                            {formatDateTime(row.last_notify_attempt_at)}
+                          </Detail>
+                          <Detail label="Notify Failures">{row.notify_fail_count}</Detail>
+                          <Detail label="Created">{formatDateTime(row.created_at)}</Detail>
                         </div>
                       </TableCell>
                     </TableRow>

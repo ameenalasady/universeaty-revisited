@@ -35,21 +35,23 @@ export const TopStats: React.FC<TopStatsProps> = ({ top }) => {
     <Card className="bg-card/40 backdrop-blur-sm">
       <CardHeader>
         <CardTitle className="text-sm font-bold tracking-tight">Top Courses & Users</CardTitle>
-        <CardDescription>Demand and seat-opening leaders, last 7 days</CardDescription>
+        <CardDescription>
+          Most watched of all time, and seat openings of the last 7 days
+        </CardDescription>
       </CardHeader>
       <CardContent>
         <Tabs defaultValue="watched">
           <TabsList className="grid w-full grid-cols-3">
-            <TabsTrigger value="watched">
-              <Trophy className="h-3.5 w-3.5" />
+            <TabsTrigger value="watched" className="text-xs sm:text-sm">
+              <Trophy className="hidden h-3.5 w-3.5 sm:block" />
               Most Watched
             </TabsTrigger>
-            <TabsTrigger value="openings">
-              <Flame className="h-3.5 w-3.5" />
+            <TabsTrigger value="openings" className="text-xs sm:text-sm">
+              <Flame className="hidden h-3.5 w-3.5 sm:block" />
               Seat Openings
             </TabsTrigger>
-            <TabsTrigger value="users">
-              <Users className="h-3.5 w-3.5" />
+            <TabsTrigger value="users" className="text-xs sm:text-sm">
+              <Users className="hidden h-3.5 w-3.5 sm:block" />
               Top Users
             </TabsTrigger>
           </TabsList>
@@ -135,19 +137,20 @@ export const TopStats: React.FC<TopStatsProps> = ({ top }) => {
               <TableHeader>
                 <TableRow className="hover:bg-transparent">
                   <TableHead>#</TableHead>
-                  <TableHead>Email</TableHead>
+                  <TableHead>User</TableHead>
                   <TableHead className="text-right">Watches</TableHead>
                   <TableHead className="text-right">Notified</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
                 {top.top_users.map((user, i) => (
-                  <TableRow key={user.email}>
+                  <TableRow key={user.email ?? user.phone_id}>
                     <TableCell className="font-mono text-xs text-muted-foreground">
                       {i + 1}
                     </TableCell>
                     <TableCell className="max-w-[260px] truncate text-muted-foreground">
-                      {user.email}
+                      {user.email ??
+                        `Phone only${user.phone_digits ? ` ···${user.phone_digits}` : ""} (${user.phone_id})`}
                     </TableCell>
                     <TableCell className="text-right font-mono text-sm font-bold">
                       {user.watch_count.toLocaleString()}

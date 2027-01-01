@@ -1,7 +1,14 @@
-export function formatDateTime(value: string | null | undefined): string {
+/** An ISO string, or seconds since 1970 */
+type Time = string | number | null | undefined;
+
+function toDate(value: string | number): Date {
+  return new Date(typeof value === "number" ? value * 1000 : value);
+}
+
+export function formatDateTime(value: Time): string {
   if (!value) return "—";
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return value;
+  const date = toDate(value);
+  if (Number.isNaN(date.getTime())) return String(value);
   return date.toLocaleString(undefined, {
     month: "short",
     day: "numeric",
@@ -10,16 +17,16 @@ export function formatDateTime(value: string | null | undefined): string {
   });
 }
 
-export function formatTime(value: string | null | undefined): string {
+export function formatTime(value: Time): string {
   if (!value) return "—";
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return value;
+  const date = toDate(value);
+  if (Number.isNaN(date.getTime())) return String(value);
   return date.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
 }
 
-export function timeAgo(value: string | null | undefined): string {
+export function timeAgo(value: Time): string {
   if (!value) return "—";
-  const date = new Date(value);
+  const date = toDate(value);
   if (Number.isNaN(date.getTime())) return "—";
   const seconds = Math.max(Math.floor((Date.now() - date.getTime()) / 1000), 0);
   if (seconds < 60) return `${seconds}s ago`;
@@ -45,4 +52,20 @@ export function formatBytes(bytes: number | null | undefined): string {
   const units = ["B", "KB", "MB", "GB", "TB"];
   const i = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1);
   return `${(bytes / 1024 ** i).toFixed(1)} ${units[i]}`;
+}
+
+export function formatDollars(amount: number): string {
+  return `${amount < 0 ? "-" : ""}$${Math.abs(amount).toFixed(2)}`;
+}
+
+/** A share from 0 to 1 as a percentage that is only 0% or 100% if it really is */
+export function formatShare(share: number | null | undefined): string {
+  if (share === null || share === undefined) return "—";
+  if (share > 0 && share < 0.01) return "<1%";
+  if (share < 1 && share > 0.99) return ">99%";
+  return `${Math.round(share * 100)}%`;
+}
+
+export function plural(count: number, one: string, many = `${one}s`): string {
+  return `${count.toLocaleString()} ${count === 1 ? one : many}`;
 }
