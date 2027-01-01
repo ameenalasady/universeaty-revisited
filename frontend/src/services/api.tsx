@@ -24,6 +24,7 @@ const API_BASE_URL = import.meta.env.VITE_API_BASE_URL;
 export interface Term {
   id: string;
   name: string;
+  finished?: boolean; // The term is over and can't be watched. Missing from older backends.
 }
 
 export interface TimeblockInfo {

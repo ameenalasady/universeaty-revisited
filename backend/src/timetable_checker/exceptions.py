@@ -19,6 +19,15 @@ class InvalidInputError(TimetableCheckerBaseError):
         super().__init__(message)
 
 
+class TermFinishedError(InvalidInputError):
+    """Error when trying to watch a course in a term that is over."""
+
+    def __init__(self, term_name: str):
+        super().__init__(
+            f"The {term_name} term is over, so its courses can no longer be watched."
+        )
+
+
 # --- Resource Not Found Errors (Mapped to 4xx in API if raised there) ---
 class ResourceNotFoundError(TimetableCheckerBaseError):
     """Base class for errors when a requested resource is not found."""

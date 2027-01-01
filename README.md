@@ -17,11 +17,11 @@ The process is designed to be simple and intuitive. Universeaty acts as your per
 3.  **View Section Availability:** The application will fetch and display all sections (lectures, tutorials, labs) for your chosen course, showing their current seat availability (Open/Full).
 4.  **Watch a Section:** For any section that is currently full, click the "Watch" icon (eye symbol). You will be prompted to enter your email address.
 5.  **Manage Your Watches:** Access your personalized **Watch Dashboard** via a secure email link. Here you can view active monitors, see historical data, or cancel requests.
-6.  **Receive a Notification:** The Universeaty backend service monitors sections every 15 seconds. As soon as a seat becomes available, you will receive an email notification.
+6.  **Receive a Notification:** The Universeaty backend service checks watched sections about every minute. As soon as a seat becomes available, you will receive an email notification.
 
 ## Key Features
 
-*   **Real-Time Monitoring:** The backend service checks for seat availability **every 15 seconds**, providing industry-leading update speeds.
+*   **Real-Time Monitoring:** The backend service checks for seat availability **about every minute**.
 *   **Historical Seat Analytics:** Visualize seat availability trends over time with interactive charts, helping you decide when a spot is most likely to open up.
 *   **Passwordless Dashboard:** Securely manage all your active watches in one place. No passwords required—just a one-click login link sent to your email.
 *   **Batch Course Watching:** Interested in an entire course? Watch all closed sections (lectures, labs, tutorials) with a single click.

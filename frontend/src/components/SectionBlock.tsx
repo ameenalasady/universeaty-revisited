@@ -20,7 +20,8 @@ const COLLAPSED_COUNT = 8;
 interface SectionBlockProps {
   blockType: string;
   sections: CourseDetailsSection[];
-  onWatchClick: (section: CourseDetailsSection) => void;
+  /** Left out when the sections can't be watched, which hides the watch button. */
+  onWatchClick?: (section: CourseDetailsSection) => void;
   isWatchMutationPending: boolean;
   termId?: string;
   courseCode?: string;

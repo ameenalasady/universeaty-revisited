@@ -19,12 +19,12 @@ export const TermSelector: React.FC = () => {
   const { selectedTerm, setSelectedTerm } = useCourseSelection();
   const { data: terms, isLoading, isError, error } = useTerms();
 
-  // Effect to set the initial term (most recent based on ascending sort)
+  // Effect to set the initial term (most recent unfinished one based on ascending sort)
   useEffect(() => {
-    if (!selectedTerm && terms && terms.length > 0) {
-      // terms are sorted ascending by ID in useTerms hook
-      const mostRecentTermId = terms[terms.length - 1].id;
-      setSelectedTerm(mostRecentTermId);
+    // terms are sorted ascending by ID in useTerms hook
+    const mostRecentTerm = terms?.filter((term) => !term.finished).pop();
+    if (!selectedTerm && mostRecentTerm) {
+      setSelectedTerm(mostRecentTerm.id);
     }
     // Note: It's generally safe to include stable setters like setSelectedTerm
     // from useState/useCallback in the dependency array.
@@ -104,6 +104,7 @@ export const TermSelector: React.FC = () => {
           {terms.map((term: Term) => (
             <SelectItem key={term.id} value={term.id}>
               {term.name}
+              {term.finished && " (finished)"}
             </SelectItem>
           ))}
         </SelectContent>

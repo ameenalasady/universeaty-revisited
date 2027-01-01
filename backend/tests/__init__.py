@@ -8,6 +8,7 @@ import os
 import sqlite3
 import sys
 import tempfile
+from datetime import UTC, datetime
 from unittest.mock import patch
 
 sys.path.insert(
@@ -25,9 +26,12 @@ with (
     patch("requests.Session.request", side_effect=ConnectionError("no network")),
     patch("sqlite3.connect", lambda _path, **kw: _connect(_import_db, **kw)),
 ):
-    from timetable_checker import api, twilio_api
+    from timetable_checker import api, terms, twilio_api
 
 if api.client:
     api.client.shutdown_event.set()  # ends its background checks
 
 twilio_api.API_URL = "http://127.0.0.1:9"  # nothing listens there; never the real one
+
+# The terms in the tests aren't finished on this day, whenever the tests are run
+terms._now = lambda: datetime(2026, 12, 1, tzinfo=UTC)

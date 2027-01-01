@@ -91,6 +91,7 @@ try:
         TimetableCheckerBaseError,
     )
     from .sms_alerts import SmsError
+    from .terms import is_term_finished
     from .timetable_client import McMasterTimetableClient
 except ImportError as e:
     print(f"Error: Could not import required components: {e}", file=sys.stderr)
@@ -709,7 +710,8 @@ def get_terms():
     Purpose: Retrieves the list of available academic term resources.
     Rate Limit: 60 requests per minute; 5 per second per IP.
     Responses:
-        - 200 OK: JSON array of term objects (e.g., [{"id": "2241", "name": "Winter 2024"}, ...]).
+        - 200 OK: JSON array of term objects (e.g., [{"id": "3202630", "name": "2026 Fall", "finished": false}, ...]).
+                  Finished terms are over and can't be watched any more.
         - 503 Service Unavailable: If the timetable client is not initialized.
         - 500 Internal Server Error: If an unexpected error occurs during retrieval.
     Cache: Public, 1 hour max-age (set in add_caching_headers).
@@ -721,7 +723,9 @@ def get_terms():
     try:
         terms = active_client.get_terms()
         log.debug(f"Retrieved {len(terms)} terms for /terms endpoint.")
-        return jsonify(terms)
+        return jsonify(
+            [{**term, "finished": is_term_finished(term["name"])} for term in terms]
+        )
     except Exception as e:
         log.error(f"Error in /terms endpoint: {e}", exc_info=True)
         return jsonify({"error": "An internal error occurred retrieving terms."}), 500
@@ -958,6 +962,7 @@ def add_watch_request():
         - 200 OK: {"message": "Successfully reactivated...", "request_id": ...} if request was reactivated.
         - 400 Bad Request: Invalid JSON, missing fields, invalid data formats or lengths (handled by InvalidInputError),
                            term/course/section not found (handled by *NotFoundError),
+                           the term being finished (handled by InvalidInputError),
                            or trying to watch an already open section (handled by SeatsAlreadyOpenError).
         - 409 Conflict: If the user already has a pending watch request (handled by AlreadyPendingError).
         - 503 Service Unavailable: If the timetable client or email notification system is not configured/ready,
