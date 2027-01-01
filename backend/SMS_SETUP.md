@@ -26,7 +26,7 @@ Set these in `backend/.env` and restart the backend. The first four are required
 
 ## How it works
 
-- In the Watch popup, people enter an email address, a Canadian mobile number or both. The terms are next to the phone field, and the time they agreed is saved with the watch. Nobody confirms the number, so the limits below also protect people whose number someone else enters.
+- In the Watch popup, people enter an email address, a Canadian mobile number or both. The popup says how many watches can have texts at a time, and the time the number was entered is saved with the watch. Nobody confirms the number, so the limits below also protect people whose number someone else enters.
 - **Both:** the text is sent after the email was accepted. Texts have their own queue, so they can't delay or fail an email.
 - **Only a number:** the text is the alert, and the watch ends once it is sent. While texts are paused, or a daily limit or the credit is used up, the watch stays pending and is tried again later.
 - A number can be on 2 active watches at a time. Further ones are saved by email only, or refused if there is no email address. Watching all sections of a course at once with a number is refused if not all of them have a place, so the popup doesn't ask for a number when there are more than 2. A place is free again after the alert, when the term is over, or when the texts or the watch are stopped, which people can do on the Manage page.
@@ -72,7 +72,7 @@ If you add credit later, raise `SMS_BUDGET_DOLLARS` too. It is a total, not a mo
 
 A Canadian local number that only texts Canadian numbers doesn't need A2P 10DLC registration. That applies to [texts to US numbers](https://www.twilio.com/docs/api/errors/30034), which this backend never sends. Toll-free numbers need a [verification](https://www.twilio.com/en-us/guidelines/ca/sms) first, and aren't accepted in `TWILIO_FROM_NUMBER`.
 
-Canadian carriers filter texts from programs strictly, and Twilio recommends short codes or verified toll-free numbers for them, so some texts may not arrive. That is another reason the popup recommends an email address too.
+Canadian carriers filter texts from programs strictly, and Twilio recommends short codes or verified toll-free numbers for them, so some texts may not arrive. That is another reason to enter an email address too.
 
 ### STOP, START and HELP
 

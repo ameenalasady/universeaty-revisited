@@ -352,7 +352,7 @@ def read_phone(raw_phone):
 def read_contacts(data, sms):
     """
     Reads whom a new watch is for from a request body: "email", "phone" or both.
-    Sending "phone" means that the person agreed to the terms shown next to the field.
+    Sending "phone" means that the person entered it in the Watch popup to get texts.
 
     Returns the lowercase email address or None, the number in E.164 form or None, and
     what to tell a person whose number can't be used now. Their watch then only emails.
