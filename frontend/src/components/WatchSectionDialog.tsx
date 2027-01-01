@@ -196,7 +196,7 @@ export const WatchSectionDialog: React.FC<WatchSectionDialogProps> = ({
   if (!isOpen) return null;
   if (!isBatch && !section) return null;
 
-  const textLimit = `${textWatchLimit} active ${textWatchLimit === 1 ? "watch" : "watches"} with texts`;
+  const textLimit = `Texts are limited to ${textWatchLimit} active ${textWatchLimit === 1 ? "watch" : "watches"}.`;
   const manageLink = (
     <a
       href="?view=manage"
@@ -275,11 +275,7 @@ export const WatchSectionDialog: React.FC<WatchSectionDialogProps> = ({
               required={!offersTexts}
               aria-label="Email address for notification"
               disabled={isPending}
-              note={
-                !offersTexts &&
-                textWatchLimit > 0 &&
-                `Email only, because you can have just ${textLimit}.`
-              }
+              note={!offersTexts && textWatchLimit > 0 && `Email only. ${textLimit}`}
             >
               {!offersTexts && manageLink}
             </ContactField>
@@ -297,7 +293,7 @@ export const WatchSectionDialog: React.FC<WatchSectionDialogProps> = ({
                 error={isPhoneWrong && "Enter a Canadian mobile number with its area code."}
                 aria-label="Canadian mobile number for texts, with or without an email address"
                 disabled={isPending}
-                note={`You can have ${textLimit}.`}
+                note={textLimit}
               >
                 {manageLink}
               </ContactField>
