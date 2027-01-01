@@ -332,7 +332,7 @@ class RequestStorage:
                 raise PhoneWatchLimitError(phone_limit)
             phone = agreed_at = None
             watches = "watch" if phone_limit == 1 else "watches"
-            note = f" This number already has {phone_limit} active {watches}, so this one is by email only. Free one on the Manage page."
+            note = f" This one is by email only: max {phone_limit} active {watches} with this number."
         if not existing:
             cursor.execute(
                 f"INSERT INTO {self.WATCH_REQUESTS_TABLE} (email, phone, phone_agreed_at, term_id, course_code, section_key, section_display, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
