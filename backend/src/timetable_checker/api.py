@@ -91,7 +91,6 @@ try:
         TimetableCheckerBaseError,
     )
     from .phone_numbers import describe_contacts, normalize_canadian_number
-    from .request_storage import RequestStorage, phone_code_token
     from .terms import is_term_finished
     from .timetable_client import McMasterTimetableClient
 except ImportError as e:
@@ -339,50 +338,38 @@ def is_valid_email(email):
     )
 
 
-def read_phone(raw_phone):
-    """Returns a Canadian number in E.164 form. Raises InvalidInputError."""
+def read_contacts(data, sms):
+    """
+    Reads whom a new watch is for from a request body: "email", and "phone" to text them
+    too. Sending "phone" means that the person entered it in the Watch popup to get texts.
+
+    Returns the lowercase email address, the number in E.164 form or None, and what to
+    tell a person whose number can't be used now. Their watch then only emails.
+    Raises InvalidInputError.
+    """
+    # The values aren't logged, as people can mix up the two fields
+    email = data.get("email")
+    if email in (None, ""):
+        raise InvalidInputError("Enter your email. A phone number is optional.")
+    if not isinstance(email, str):
+        raise InvalidInputError("Invalid 'email' format (must be a string).")
+    if len(email) > MAX_EMAIL_LENGTH:
+        raise InvalidInputError(
+            f"Provided 'email' exceeds maximum length of {MAX_EMAIL_LENGTH} characters."
+        )
+    if not is_valid_email(email):
+        raise InvalidInputError("Invalid 'email' format.")
+    email = email.lower()
+
+    raw_phone = data.get("phone")
+    if raw_phone in (None, ""):
+        return email, None, ""
     phone = normalize_canadian_number(raw_phone)
     if not phone:
         raise InvalidInputError(
             "Enter a Canadian mobile number with its area code, like 905 555 0123."
         )
-    return phone
-
-
-def read_contacts(data, sms):
-    """
-    Reads whom a new watch is for from a request body: "email", "phone" or both.
-    Sending "phone" means that the person agreed to the terms shown next to the field.
-
-    Returns the lowercase email address or None, the number in E.164 form or None, and
-    what to tell a person whose number can't be used now. Their watch then only emails.
-    Raises InvalidInputError.
-    """
-    email, raw_phone = data.get("email"), data.get("phone")
-    if email in (None, "") and raw_phone in (None, ""):
-        raise InvalidInputError("Enter an email address or a Canadian mobile number.")
-
-    # The values aren't logged, as people can mix up the two fields
-    if email in (None, ""):
-        email = None
-    elif not isinstance(email, str):
-        raise InvalidInputError("Invalid 'email' format (must be a string).")
-    elif len(email) > MAX_EMAIL_LENGTH:
-        raise InvalidInputError(
-            f"Provided 'email' exceeds maximum length of {MAX_EMAIL_LENGTH} characters."
-        )
-    elif not is_valid_email(email):
-        raise InvalidInputError("Invalid 'email' format.")
-    else:
-        email = email.lower()
-
-    if raw_phone in (None, ""):
-        return email, None, ""
-    phone = read_phone(raw_phone)
-    problem = sms.problem(phone)
-    if problem and not email:
-        raise InvalidInputError(f"{problem} Enter an email address instead.")
-    if problem:
+    if problem := sms.problem(phone):
         return email, None, f" {problem} This alert will come by email only."
     return email, phone, ""
 
@@ -469,48 +456,8 @@ def require_admin_key(f):
     return decorated_function
 
 
-def read_session(payload):
-    """
-    Returns whose session it is: an email address and None, or None and a phone number.
-    One of them is always None. Raises jwt.InvalidTokenError.
-
-    A phone session names the number, and has its phone_person() in place of an email
-    address. No email address looks like that, and both have to match.
-    """
-    person, phone = payload.get("sub"), payload.get("phone")
-    if phone is None and person and "@" in person:
-        return person, None
-    if isinstance(phone, str) and person == RequestStorage.phone_person(phone):
-        return None, phone
-    raise jwt.InvalidTokenError("Not a session.")
-
-
-def start_session(claims):
-    """Answers a successful sign-in, with the session cookie for these claims."""
-    now = datetime.now(UTC)
-    jwt_token = jwt.encode(
-        {**claims, "iat": now, "exp": now + timedelta(hours=JWT_EXPIRY_HOURS)},
-        JWT_SECRET_KEY,
-        algorithm="HS256",
-    )
-    response = jsonify({"message": "Authenticated successfully."})
-    # Set HTTPOnly cookie
-    response.set_cookie(
-        "session",
-        jwt_token,
-        httponly=True,
-        secure=True,
-        samesite="Strict",
-        max_age=JWT_EXPIRY_HOURS * 3600,
-    )
-    return response, 200
-
-
 def require_jwt_auth(f):
-    """
-    Decorator to require a valid JWT session cookie for user endpoints. Sets either
-    g.user_email or g.user_phone, and the other one to None.
-    """
+    """Decorator to require a valid JWT session cookie for user endpoints."""
 
     @wraps(f)
     def decorated_function(*args, **kwargs):
@@ -519,7 +466,10 @@ def require_jwt_auth(f):
             return jsonify({"error": "Unauthorized: No session token provided."}), 401
         try:
             payload = jwt.decode(token, JWT_SECRET_KEY, algorithms=["HS256"])
-            g.user_email, g.user_phone = read_session(payload)
+            g.user_email = payload.get("sub")
+            # Sessions of people who signed in by phone have something else here
+            if not g.user_email or "@" not in g.user_email:
+                raise jwt.InvalidTokenError("Not an email session.")
         except jwt.ExpiredSignatureError:
             return jsonify({"error": "Session expired. Please log in again."}), 401
         except jwt.InvalidTokenError:
@@ -1059,12 +1009,13 @@ def add_watch_request():
     """
     Endpoint: POST /watch
     Purpose: Creates a new watch resource, requesting notifications for a specific course section.
-             The client will periodically check and send an email, a text message or both
-             if seats open.
+             The client will periodically check and send an email, and a text message if
+             there is a phone number, when seats open.
     Rate Limit: 30 requests per hour; 10 per minute; 3 per 10 seconds per IP. Also 100
                 watches with a phone number per day per IP, together with /watch/batch.
     Request Body: JSON payload representing the watch request with required string fields:
-        - email, phone: User's email address and Canadian mobile number. One is enough.
+        - email: User's email address.
+        - phone: Optional Canadian mobile number, to get a text as well.
         - term_id: Numeric string term identifier.
         - course_code: Course code string (e.g., "COMPSCI 1JC3").
         - section_key: Unique identifier string for the specific lecture/lab/tutorial section.
@@ -1295,7 +1246,7 @@ def add_batch_watch_request():
     Endpoint: POST /watch/batch
     Purpose: Creates multiple watch resources in a single transaction. Takes the same
              fields as /watch, but with a list of "section_keys". If a phone number can't
-             be on all of them, the request is refused, even with an email address.
+             be on all of them, the request is refused.
     """
     active_client = get_client_or_abort()
     if isinstance(active_client, tuple):
@@ -1642,43 +1593,25 @@ def get_section_history(term_id, course_code, section_key):
 @app.route("/auth/status", methods=["GET"])
 @require_jwt_auth
 def auth_status():
-    """
-    Checks if the user is authenticated and returns their email, or the last digits of
-    their number if they signed in by phone.
-    """
-    if g.user_phone:
-        return jsonify({"phone_digits": g.user_phone[-2:]}), 200
+    """Checks if the user is authenticated and returns their email."""
     return jsonify({"email": g.user_email}), 200
 
 
-def request_phone_code(sms, raw_phone):
+def refuse_sign_in_by_phone():
     """
-    Answers a request to sign in with a phone number. The answer is the same whether or
-    not the number has watches or reached its limit, so it can't be used to find out.
+    Answers pages from before January 2027 that are still open. They send "phone" in
+    place of "email" to sign in with a code by text. Returns None for any other request.
     """
-    try:
-        phone = read_phone(raw_phone)
-    except InvalidInputError as e:
-        return jsonify({"error": str(e)}), 400
-    if not sms.can_send_codes():
+    if "phone" in request.json and not request.json.get("email"):
         return jsonify(
-            {
-                "error": "We can't text codes right now. Use your email address, or try again later."
-            }
-        ), 503
-    sms.send_code(phone)
-    return jsonify(
-        {"message": "If this number has watches, we've sent it a code."}
-    ), 200
+            {"error": "Sign in with your email. To stop texts, reply STOP to one."}
+        ), 400
 
 
 @app.route("/auth/request", methods=["POST"])
 @limiter.limit("5 per hour")
 def auth_request():
-    """
-    Generates an OTP/Magic Link and emails it to the user, or texts a code if the request
-    has "phone" in place of "email".
-    """
+    """Generates an OTP/Magic Link and emails it to the user."""
     active_client = get_client_or_abort()
     if isinstance(active_client, tuple):
         return active_client
@@ -1686,8 +1619,8 @@ def auth_request():
     if not request.is_json:
         return jsonify({"error": "Invalid request format."}), 400
 
-    if "phone" in request.json:
-        return request_phone_code(active_client.sms, request.json["phone"])
+    if refusal := refuse_sign_in_by_phone():
+        return refusal
 
     email = request.json.get("email")
     if not email or not isinstance(email, str):
@@ -1723,46 +1656,10 @@ def auth_request():
     return jsonify({"error": "Failed to generate auth token."}), 500
 
 
-def phone_to_verify():
-    """The number a code is being tried for, or an empty text. Hashed, as it is logged."""
-    data = request.get_json(silent=True)
-    phone = data.get("phone") if isinstance(data, dict) else None
-    phone = normalize_canadian_number(phone)
-    return address_id(phone) if phone else ""
-
-
-def verify_phone_code(storage, raw_phone, token):
-    """Signs in with a code that was texted to a number."""
-    phone = normalize_canadian_number(raw_phone)
-    code = re.sub(r"[\s-]", "", token) if isinstance(token, str) else ""
-    if (
-        phone
-        and re.fullmatch(r"[0-9]{6}", code)
-        and storage.verify_auth_token(
-            RequestStorage.phone_person(phone), phone_code_token(phone, code)
-        )
-    ):
-        return start_session(
-            {"sub": RequestStorage.phone_person(phone), "phone": phone}
-        )
-    return jsonify({"error": "This code is wrong or has expired."}), 401
-
-
-# Six digits are few enough to try, from many IP addresses at once. So there is a limit
-# per number too, whether or not it was sent a code.
 @app.route("/auth/verify", methods=["POST"])
 @limiter.limit("10 per hour")
-@limiter.limit(
-    "5 per 15 minutes",
-    key_func=phone_to_verify,
-    exempt_when=lambda: not phone_to_verify(),
-    error_message="Too many tries for this number. Wait 15 minutes, then get a new code.",
-)
 def auth_verify():
-    """
-    Verifies the OTP/Magic Link token and sets a JWT cookie. Takes the same "email" or
-    "phone" as /auth/request.
-    """
+    """Verifies the OTP/Magic Link token and sets a JWT cookie."""
     active_client = get_client_or_abort()
     if isinstance(active_client, tuple):
         return active_client
@@ -1770,10 +1667,8 @@ def auth_verify():
     if not request.is_json:
         return jsonify({"error": "Invalid request format."}), 400
 
-    if "phone" in request.json:
-        return verify_phone_code(
-            active_client.storage, request.json["phone"], request.json.get("token")
-        )
+    if refusal := refuse_sign_in_by_phone():
+        return refusal
 
     email = request.json.get("email")
     token = request.json.get("token")
@@ -1802,7 +1697,24 @@ def auth_verify():
         return jsonify({"error": "Invalid email or token."}), 400
 
     if active_client.storage.verify_auth_token(email, token):
-        return start_session({"sub": email})
+        # Generate JWT
+        expires = datetime.now(UTC) + timedelta(hours=JWT_EXPIRY_HOURS)
+        jwt_token = jwt.encode(
+            {"sub": email, "iat": datetime.now(UTC), "exp": expires},
+            JWT_SECRET_KEY,
+            algorithm="HS256",
+        )
+        response = jsonify({"message": "Authenticated successfully."})
+        # Set HTTPOnly cookie
+        response.set_cookie(
+            "session",
+            jwt_token,
+            httponly=True,
+            secure=True,
+            samesite="Strict",
+            max_age=JWT_EXPIRY_HOURS * 3600,
+        )
+        return response, 200
 
     return jsonify({"error": "Invalid or expired token."}), 401
 
@@ -1825,32 +1737,19 @@ def get_user_watches():
     if isinstance(active_client, tuple):
         return active_client
 
-    storage = active_client.storage
-    if g.user_phone:
-        watches = storage.get_requests_by_phone(g.user_phone)
-    else:
-        watches = storage.get_requests_by_email(g.user_email)
+    watches = active_client.storage.get_requests_by_email(g.user_email)
     return jsonify(watches), 200
 
 
 @app.route("/user/watches/<int:request_id>", methods=["DELETE"])
 @require_jwt_auth
 def cancel_user_watch(request_id):
-    """
-    Cancels a specific watch request if it belongs to the user. Someone who signed in by
-    phone only stops its texts if it also has an email address.
-    """
+    """Cancels a specific watch request if it belongs to the user."""
     active_client = get_client_or_abort()
     if isinstance(active_client, tuple):
         return active_client
 
-    if g.user_phone:
-        try:
-            if active_client.storage.leave_request(g.user_phone, request_id):
-                return jsonify({"message": "Texts for this watch stopped."}), 200
-        except DatabaseError:
-            return jsonify({"error": "Texts could not be stopped. Try again."}), 500
-    elif active_client.storage.cancel_request(g.user_email, request_id):
+    if active_client.storage.cancel_request(g.user_email, request_id):
         return jsonify({"message": "Watch request cancelled."}), 200
     return jsonify({"error": "Failed to cancel request or request not found."}), 404
 
@@ -1861,9 +1760,8 @@ def cancel_user_watch(request_id):
 @app.route("/sms", methods=["GET"])
 def get_sms_availability():
     """
-    Returns whether a new watch can have a phone number, how many active watches the same
-    number can be on, and whether people can sign in by phone:
-    {"available": true or false, "watch_limit": 2, "sign_in": true or false}.
+    Returns whether a new watch can have a phone number, and how many active watches the
+    same number can be on: {"available": true or false, "watch_limit": 2}.
     The reason, the balance and the budget stay private.
     """
     active_client = get_client_or_abort()
@@ -1871,29 +1769,19 @@ def get_sms_availability():
         return active_client
     sms = active_client.sms
     return jsonify(
-        {
-            "available": sms.refusal() is None,
-            "watch_limit": sms.watch_limit,
-            "sign_in": sms.can_send_codes(),
-        }
+        {"available": sms.refusal() is None, "watch_limit": sms.watch_limit}
     ), 200
 
 
 @app.route("/user/sms", methods=["DELETE"])
 @require_jwt_auth
 def stop_texts():
-    """
-    Deletes the phone number from all of the user's watches, which go on by email. Those
-    without an email address end.
-    """
+    """Deletes the phone number from all of the user's watches, which go on by email."""
     active_client = get_client_or_abort()
     if isinstance(active_client, tuple):
         return active_client
     try:
-        if g.user_phone:
-            active_client.storage.leave_all_requests(g.user_phone)
-        else:
-            active_client.storage.remove_phones(g.user_email)
+        active_client.storage.remove_phones(g.user_email)
     except DatabaseError:
         return jsonify({"error": "Texts could not be stopped. Try again."}), 500
     return jsonify({"message": "Texts stopped."}), 200

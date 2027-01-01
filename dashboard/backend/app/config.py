@@ -42,7 +42,6 @@ LIMIT_DEFAULTS = {
     "SMS_COST_DOLLARS": Decimal("0.02"),
     "SMS_MIN_BALANCE_DOLLARS": Decimal(1),
     "SMS_DAILY_LIMIT_ALL": Decimal(100),
-    "SMS_SIGN_IN_LIMIT_ALL": Decimal(30),
 }
 
 

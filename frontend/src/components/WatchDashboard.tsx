@@ -22,7 +22,6 @@ import {
   SelectValue,
 } from "../components/ui/select";
 import DonationBanner from "./DonationBanner";
-import { cn } from "../lib/utils";
 
 export const WatchDashboard: React.FC = () => {
   const queryClient = useQueryClient();
@@ -64,21 +63,16 @@ export const WatchDashboard: React.FC = () => {
     retry: false, // Don't retry if unauthorized
   });
 
-  const { data: authData, isLoading: isAuthLoading } = useQuery({
+  const { data: authData } = useQuery({
     queryKey: ["authStatus"],
     queryFn: getAuthStatus,
     retry: false,
   });
-  // Someone who signed in by phone can cancel the watches that have only their number.
-  // From the others they can only take the number off.
-  const isPhoneSession = !!authData?.phone_digits;
 
   const cancelMutation = useMutation({
-    mutationFn: (watch: UserWatch) => cancelUserWatch(watch.id),
-    onSuccess: (_, watch) => {
-      toast.success(
-        watch.has_email ? "Texts stopped. This watch goes on by email." : "Watch request cancelled"
-      );
+    mutationFn: cancelUserWatch,
+    onSuccess: () => {
+      toast.success("Watch request cancelled");
       queryClient.invalidateQueries({ queryKey: ["userWatches"] });
     },
     onError: () => {
@@ -100,9 +94,7 @@ export const WatchDashboard: React.FC = () => {
   const stopTextsMutation = useMutation({
     mutationFn: stopTexts,
     onSuccess: () => {
-      toast.success(
-        isPhoneSession ? "All texts stopped" : "Texts stopped. You'll still get alerts by email."
-      );
+      toast.success("Texts stopped. You'll still get alerts by email.");
       queryClient.invalidateQueries({ queryKey: ["userWatches"] });
     },
     onError: (error: Error) => {
@@ -137,7 +129,7 @@ export const WatchDashboard: React.FC = () => {
   );
   const oldTermWatches = filteredWatches.filter((w) => isOldTerm(w.term_id));
 
-  if (isLoading || isAuthLoading) {
+  if (isLoading) {
     return (
       <div className="flex justify-center py-12">
         <Loader2 className="animate-spin text-muted-foreground" />
@@ -179,16 +171,12 @@ export const WatchDashboard: React.FC = () => {
               <span className="rounded-md border border-primary/20 bg-primary/10 px-2 py-0.5 text-[11px] font-semibold tracking-wide text-primary uppercase">
                 {termName}
               </span>
-              {w.phone_digits && (!isPhoneSession || w.has_email) && (
+              {w.phone_digits && (
                 <span
                   className="rounded-md border border-border/40 bg-muted/40 px-2 py-0.5 text-[11px] font-semibold tracking-wide text-muted-foreground uppercase"
-                  title={
-                    isPhoneSession
-                      ? "Also alerts an email address"
-                      : `Also texts the number ending in ${w.phone_digits}`
-                  }
+                  title={`Also texts the number ending in ${w.phone_digits}`}
                 >
-                  {isPhoneSession ? "Also by email" : <>Texts &bull;&bull;{w.phone_digits}</>}
+                  Texts &bull;&bull;{w.phone_digits}
                 </span>
               )}
             </div>
@@ -239,14 +227,8 @@ export const WatchDashboard: React.FC = () => {
             </div>
 
             {/* Fixed width on desktop so the status badges line up between rows */}
-            <div
-              className={cn(
-                "-mr-3 flex justify-end sm:mr-0 sm:gap-1",
-                isPhoneSession ? "sm:w-28" : "sm:w-19"
-              )}
-            >
-              {/* By phone this would need the terms of the Watch popup again */}
-              {!isPhoneSession && w.status !== "pending" && !isOldTerm(w.term_id) && (
+            <div className="-mr-3 flex justify-end sm:mr-0 sm:w-19 sm:gap-1">
+              {w.status !== "pending" && !isOldTerm(w.term_id) && (
                 <Button
                   variant="ghost"
                   size="icon"
@@ -272,29 +254,16 @@ export const WatchDashboard: React.FC = () => {
                 </Button>
               )}
 
-              {w.has_email && w.status === "pending" && (
-                <Button
-                  variant="ghost"
-                  className="h-11 rounded-lg text-muted-foreground hover:bg-destructive/10 hover:text-destructive sm:h-9"
-                  onClick={() => cancelMutation.mutate(w)}
-                  disabled={cancelMutation.isPending}
-                >
-                  {cancelMutation.isPending && cancelMutation.variables.id === w.id && (
-                    <Loader2 className="animate-spin" />
-                  )}
-                  Stop Texts
-                </Button>
-              )}
-              {!w.has_email && w.status !== "cancelled" && (
+              {w.status !== "cancelled" && (
                 <Button
                   variant="ghost"
                   size="icon"
                   className="size-11 rounded-lg text-muted-foreground hover:bg-destructive/10 hover:text-destructive sm:size-9"
-                  onClick={() => cancelMutation.mutate(w)}
+                  onClick={() => cancelMutation.mutate(w.id)}
                   disabled={cancelMutation.isPending}
                   title="Cancel Watch"
                 >
-                  {cancelMutation.isPending && cancelMutation.variables.id === w.id ? (
+                  {cancelMutation.isPending && cancelMutation.variables === w.id ? (
                     <Loader2 className="animate-spin" />
                   ) : (
                     <Trash2 />
@@ -317,9 +286,8 @@ export const WatchDashboard: React.FC = () => {
       {watches?.some((w) => w.phone_digits) && (
         <div className="flex flex-col gap-3 rounded-xl border border-border/50 bg-muted/10 p-4 sm:flex-row sm:items-center sm:justify-between sm:gap-6 sm:p-5">
           <p className="text-sm leading-relaxed text-pretty text-muted-foreground">
-            {isPhoneSession
-              ? `These watches text your number ending in ${authData.phone_digits}. Stopping all texts cancels them, except those that go on by email.`
-              : "Some of your watches also send texts. Stopping them deletes your phone number and keeps the email alerts."}
+            Some of your watches also send texts. Stopping them deletes your phone number and keeps
+            the email alerts.
           </p>
           <Button
             variant="outline"
@@ -369,9 +337,7 @@ export const WatchDashboard: React.FC = () => {
           </div>
           <p className="text-sm font-medium text-balance text-muted-foreground">
             {watches?.length === 0
-              ? isPhoneSession
-                ? "Your number isn't on any watches."
-                : "You don't have any watches yet."
+              ? "You don't have any watches yet."
               : "No watches match your search filters."}
           </p>
           {watches && watches.length > 0 && (

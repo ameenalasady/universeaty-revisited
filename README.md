@@ -15,21 +15,21 @@ The process is designed to be simple and intuitive. Universeaty acts as your per
 1.  **Select Your Term:** Choose the academic term (e.g., Fall 2024, Winter 2025) you are interested in.
 2.  **Select Your Course:** A list of all courses available for that term will be loaded. Select the specific course you want to monitor.
 3.  **View Section Availability:** The application will fetch and display all sections (lectures, tutorials, labs) for your chosen course, showing their current seat availability (Open/Full).
-4.  **Watch a Section:** For any section that is currently full, click the "Watch" icon (eye symbol). You will be asked for your email address and, when text alerts are available, a phone number. One of them is enough.
-5.  **Manage Your Watches:** Access your personalized **Watch Dashboard** with a code sent to your email address or, when text alerts are available, your phone. Here you can view active monitors, see historical data, or cancel requests.
-6.  **Receive a Notification:** The Universeaty backend service checks watched sections about every minute. As soon as a seat becomes available, you will receive an email, a text or both.
+4.  **Watch a Section:** For any section that is currently full, click the "Watch" icon (eye symbol). You will be asked for your email address and, when text alerts are available, an optional phone number.
+5.  **Manage Your Watches:** Access your personalized **Watch Dashboard** with a code sent to your email address. Here you can view active monitors, see historical data, or cancel requests.
+6.  **Receive a Notification:** The Universeaty backend service checks watched sections about every minute. As soon as a seat becomes available, you will receive an email, and a text if you entered a phone number.
 
 ## Key Features
 
 *   **Real-Time Monitoring:** The backend service checks for seat availability **about every minute**.
 *   **Historical Seat Analytics:** Visualize seat availability trends over time with interactive charts, helping you decide when a spot is most likely to open up.
-*   **Passwordless Dashboard:** Securely manage all your active watches in one place. No passwords required—just a one-click login link sent to your email, or a code sent to your phone.
+*   **Passwordless Dashboard:** Securely manage all your active watches in one place. No passwords required—just a one-click login link sent to your email.
 *   **Batch Course Watching:** Interested in an entire course? Watch all closed sections (lectures, labs, tutorials) with a single click.
 *   **Combined Alerts:** Sections that open at the same time arrive in one email, and every alert has a link to stop them all without logging in.
-*   **Optional Text Alerts:** When they are available, you can enter a Canadian mobile number when you watch a section, with your email address or in place of it.
+*   **Optional Text Alerts:** When they are available, you can enter a Canadian mobile number when you watch a section, to get a text as well as the email.
 *   **Smart Search & Filters:** Quickly navigate through hundreds of courses with a responsive search interface and term-based filtering.
 *   **Mobile-First Design:** A fully responsive UI polished for both desktop and mobile devices, allowing you to monitor courses on the go.
-*   **Privacy-Conscious:** Your email address is used only for seat alerts and sign-in emails, which are delivered through email providers such as Gmail. If you enter a phone number for text alerts, it is used only for those and for sign-in codes, which are sent through Twilio. It is deleted from our database soon after the alert, or when you cancel the watch or stop the texts, and only a coded form stays to count texts per number. Neither is ever sold or used for marketing.
+*   **Privacy-Conscious:** Your email address is used only for seat alerts and sign-in emails, which are delivered through email providers such as Gmail. If you enter a phone number for text alerts, it is used only for those, which are sent through Twilio. It is deleted from our database soon after the alert, or when you cancel the watch or stop the texts, and only a coded form stays to count texts per number. Neither is ever sold or used for marketing.
 
 ## Important — MyTimetable login
 

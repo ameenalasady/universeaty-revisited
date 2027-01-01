@@ -76,11 +76,11 @@ export interface CourseDetails {
   offering?: CourseOffering;
 }
 
-/** Whom to alert. Needs at least one of them. */
+/** Whom to alert */
 export interface WatchContacts {
-  email?: string;
+  email: string;
   /**
-   * Send only after showing the terms: it is recorded as the person's consent.
+   * Send only if the person entered it to get texts: it is recorded as their consent.
    * Empty if it was left out, undefined if it wasn't asked for.
    */
   phone?: string;
@@ -257,7 +257,7 @@ export const getCourseDetails = async (
 /**
  * === API Function: Add Watch Request ===
  * Sends a POST request to the `/watch` endpoint to add a new course watch request.
- * Includes the payload (email, phone or both, term, course, section key) in the request body as JSON.
+ * Includes the payload (email, maybe a phone number, term, course, section key) in the request body as JSON.
  * This function will now throw an error on failure, to be caught by React Query's `useMutation`.
  * It returns a `WatchResponse` object containing a `message` on success.
  * It also includes a try-catch block for network errors during the fetch itself,
@@ -438,15 +438,13 @@ export const getSectionHistory = async (
 
 // === Authentication & User Watch Management ===
 
-/** An email address or a phone number, in any of the usual ways to write one */
-export type SignInContact = { email: string } | { phone: string };
+export interface AuthRequestPayload {
+  email: string;
+}
 
-export type AuthVerifyPayload = SignInContact & { token: string };
-
-/** Who is signed in: an address, or the last digits of a phone number */
-export interface AuthStatus {
-  email?: string;
-  phone_digits?: string;
+export interface AuthVerifyPayload {
+  email: string;
+  token: string;
 }
 
 export interface AuthResponse {
@@ -462,11 +460,10 @@ export interface UserWatch {
   status: string;
   created_at: string;
   notified_at: string | null;
-  phone_digits?: string | null; // Last digits of the number it texts
-  has_email?: boolean; // Only for someone who signed in by phone
+  phone_digits?: string | null; // Last digits of the number it also texts
 }
 
-export const requestAuthCode = async (payload: SignInContact): Promise<AuthResponse> => {
+export const requestAuthCode = async (payload: AuthRequestPayload): Promise<AuthResponse> => {
   const response = await fetch(`${API_BASE_URL}/auth/request`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -475,12 +472,12 @@ export const requestAuthCode = async (payload: SignInContact): Promise<AuthRespo
   return handleResponse<AuthResponse>(response);
 };
 
-export const getAuthStatus = async (): Promise<AuthStatus> => {
+export const getAuthStatus = async (): Promise<{ email: string }> => {
   const response = await fetch(`${API_BASE_URL}/auth/status`, {
     method: "GET",
     credentials: "include",
   });
-  return handleResponse<AuthStatus>(response);
+  return handleResponse<{ email: string }>(response);
 };
 
 export const verifyAuthCode = async (payload: AuthVerifyPayload): Promise<AuthResponse> => {
@@ -532,24 +529,18 @@ export const stopAlerts = async (token: string): Promise<{ message: string }> =>
 
 // === Text Message Alerts ===
 
-export interface TextOptions {
-  /** How many active watches can have the same phone number, or 0 if texts aren't available */
-  watchLimit: number;
-  canSignIn: boolean;
-}
-
-/** An older backend doesn't have this endpoint, or doesn't say anything about signing in. */
-export const getTextOptions = async (): Promise<TextOptions> => {
+/**
+ * How many active watches can have the same phone number, or 0 if texts aren't available.
+ * An older backend doesn't have this endpoint.
+ */
+export const getTextWatchLimit = async (): Promise<number> => {
   const response = await fetch(`${API_BASE_URL}/sms`);
-  if (!response.ok) return { watchLimit: 0, canSignIn: false };
-  const { available, watch_limit, sign_in } = await response.json();
-  return { watchLimit: available === true ? watch_limit : 0, canSignIn: sign_in === true };
+  if (!response.ok) return 0;
+  const { available, watch_limit } = await response.json();
+  return available === true ? watch_limit : 0;
 };
 
-/**
- * Deletes the phone number from all of the user's watches, which go on by email. Watches
- * without an email address are cancelled, if the user signed in by phone.
- */
+/** Deletes the phone number from all of the user's watches, which go on by email. */
 export const stopTexts = async (): Promise<{ message: string }> => {
   const response = await fetch(`${API_BASE_URL}/user/sms`, {
     method: "DELETE",

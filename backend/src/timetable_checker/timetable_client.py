@@ -395,17 +395,14 @@ class McMasterTimetableClient:
     def _finished_term_ids(self) -> set[str]:
         return {t["id"] for t in self.get_terms() if is_term_finished(t["name"])}
 
-    def _require_contact(self, email: str | None, phone: str | None):
-        """Raises an error if there is no email address or number, or a bad address."""
-        if not (email or phone) or (
-            email and not re.match(r"[^@]+@[^@]+\.[^@]+", email)
-        ):
-            log.warning("Watch request failed validation: bad or missing contact.")
+    def _require_email(self, email: str):
+        if not re.match(r"[^@]+@[^@]+\.[^@]+", email):
+            log.warning("Watch request failed validation: bad or missing email.")
             raise InvalidInputError("Invalid email format provided.")
 
     def add_course_watch_request(
         self,
-        email: str | None,
+        email: str,
         term_id: str,
         course_code: str,
         section_key: str,
@@ -418,17 +415,17 @@ class McMasterTimetableClient:
         to save the request.
 
         Args:
-            email: The user's email address for notifications, or None for texts only.
+            email: The user's email address for notifications.
             term_id: The term ID containing the course.
             course_code: The course code (e.g., "COMPSCI 1JC3").
             section_key: The unique identifier for the specific section (e.g., "LEC_12345_C01").
-            phone: The number to text, as normalize_canadian_number returns it.
+            phone: A number to text too, as normalize_canadian_number returns it.
 
         Returns:
             A tuple: (str message, int request_id) indicating successful outcome.
 
         Raises:
-            InvalidInputError: If email format is invalid, or there is no contact at all.
+            InvalidInputError: If email format is invalid.
             TermNotFoundError: If term_id is not found in cached terms.
             TermFinishedError: If the term is over.
             DataNotReadyError: If course list for the term hasn't been loaded yet.
@@ -445,7 +442,7 @@ class McMasterTimetableClient:
         )
 
         # --- Basic Input Validation ---
-        self._require_contact(email, phone)
+        self._require_email(email)
 
         # --- Validation using internal caches ---
         self._require_watchable_term(term_id)
@@ -564,7 +561,7 @@ class McMasterTimetableClient:
 
     def add_batch_course_watch_request(
         self,
-        email: str | None,
+        email: str,
         term_id: str,
         course_code: str,
         section_keys: list[str],
@@ -578,7 +575,7 @@ class McMasterTimetableClient:
         )
 
         # --- Basic Input Validation ---
-        self._require_contact(email, phone)
+        self._require_email(email)
 
         if not section_keys:
             raise InvalidInputError("No section keys provided.")

@@ -27,7 +27,7 @@ os.environ["DASHBOARD_API_URL"] = "http://127.0.0.1:9"
 _handler = logging.NullHandler()
 logging.getLogger().addHandler(_handler)
 # The package file of the backend's tests imports it without network, .env or threads
-import tests.alert_helpers  # noqa: E402, F401, I001
+from tests.alert_helpers import old_phone_watch  # noqa: E402, I001
 from timetable_checker.request_storage import RequestStorage  # noqa: E402
 
 logging.getLogger().removeHandler(_handler)
@@ -66,6 +66,8 @@ def db(tmp_path):
     storage = RequestStorage(path)
 
     def watch(email=None, phone=None, course="MATH 1ZA3", term=WINTER, section="C01"):
+        if not email:  # from an earlier version of the main backend
+            return old_phone_watch(path, phone, course, section, term)
         _, request_id = storage.add_or_update_request(
             email, term, course, f"{course}-{section}", f"LEC {section}", phone
         )

@@ -15,6 +15,20 @@ import ManageWatches from "./pages/ManageWatches";
 import StopAlerts from "./pages/StopAlerts";
 import { CourseSelectionProvider } from "@/contexts/CourseSelectionContext";
 
+type View = "home" | "manage" | "stop";
+
+function getViewFromUrl(): View {
+  const urlParams = new URLSearchParams(window.location.search);
+  // Link at the bottom of every seat alert email
+  if (urlParams.has("stop")) {
+    return "stop";
+  }
+  if (urlParams.has("token") || urlParams.get("view") === "manage") {
+    return "manage";
+  }
+  return "home";
+}
+
 /**
  * === App Component ===
  * Main application shell. Wraps content with context providers.
@@ -22,17 +36,7 @@ import { CourseSelectionProvider } from "@/contexts/CourseSelectionContext";
 function App() {
   const isMobile = useMediaQuery("(max-width: 639px)");
   const [stopToken] = useState(() => new URLSearchParams(window.location.search).get("stop"));
-  const [view, setView] = useState<"home" | "manage" | "stop">(() => {
-    const urlParams = new URLSearchParams(window.location.search);
-    // Link at the bottom of every seat alert email
-    if (urlParams.has("stop")) {
-      return "stop";
-    }
-    if (urlParams.has("token") || urlParams.get("view") === "manage") {
-      return "manage";
-    }
-    return "home";
-  });
+  const [view, setView] = useState<View>(getViewFromUrl);
 
   // Sync URL with view state
   useEffect(() => {
@@ -58,6 +62,19 @@ function App() {
       }
     }
   }, [view]);
+
+  // The Back and Forward buttons
+  useEffect(() => {
+    const handlePopState = () => setView(getViewFromUrl());
+    window.addEventListener("popstate", handlePopState);
+    return () => window.removeEventListener("popstate", handlePopState);
+  }, []);
+
+  // For a link further down the page: Back returns to the search, as with any link
+  const followManageLink = () => {
+    window.history.pushState({}, "", "?view=manage");
+    setView("manage");
+  };
 
   return (
     <TooltipProvider>
@@ -96,7 +113,7 @@ function App() {
                   </CardContent>
                 </Card>
 
-                <CourseDetailsDisplay />
+                <CourseDetailsDisplay onManage={followManageLink} />
               </div>
             ) : (
               <ManageWatches />

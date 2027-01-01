@@ -204,14 +204,15 @@ export interface TextHealth {
   spent: number;
   texts_left: number;
   days_left: number | null;
-  last_24h: { alerts: number; alert_limit: number; codes: number; code_limit: number };
+  last_24h: { alerts: number; alert_limit: number };
+  /** Codes are for signing in by phone, which ended in January 2027 */
   per_day: { date: string; alerts: number; codes: number }[];
   /** Pending watches that a text is the only alert for */
   only_by_text: number;
   problem_count: number;
   problems: {
     at: number;
-    kind: "alert" | "code" | "removed";
+    kind: "alert" | "removed";
     to: string | null;
     reason: string;
   }[];

@@ -145,7 +145,7 @@ def sms_db(db):
 def test_texts_are_on(get, sms_db, log):
     balance(log, ago=HOUR / 2)
     record_texts(sms_db, 2)
-    record_texts(sms_db, 1, "code", ago=30 * HOUR)
+    record_texts(sms_db, 1, "code")  # from when people could sign in by phone
     data = texts(get)
     assert (data["state"], data["level"]) == ("on", "ok")
     assert (data["balance"]["dollars"], data["budget"], data["spent"]) == (
@@ -153,15 +153,17 @@ def test_texts_are_on(get, sms_db, log):
         12,
         0.06,
     )
-    assert (data["last_24h"]["alerts"], data["last_24h"]["codes"]) == (2, 0)
-    # $11.94 of the budget, and $14.20 less the $1 to keep and the $0.04 since then
+    assert data["last_24h"] == {"alerts": 2, "alert_limit": 100}
+    # $11.94 of the budget, and $14.20 less the $1 to keep and the $0.06 since then
     assert data["texts_left"] == 597
-    assert sum(day["alerts"] + day["codes"] for day in data["per_day"]) == 3
+    for kind, count in (("alerts", 2), ("codes", 1)):
+        assert sum(day[kind] for day in data["per_day"]) == count
 
 
 def test_credit_that_lasts_only_days(get, sms_db, log):
     balance(log)
     record_texts(sms_db, 95, ago=30 * HOUR)
+    record_texts(sms_db, 50, "code", ago=29 * HOUR, cost=0)  # can't be sent any more
     data = texts(get)
     assert 6 < data["days_left"] < 7  # 505 texts, and 95 in 30 hours
     assert (data["nearly_out"], data["level"]) == (True, "warning")
