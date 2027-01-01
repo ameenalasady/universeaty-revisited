@@ -438,13 +438,15 @@ export const getSectionHistory = async (
 
 // === Authentication & User Watch Management ===
 
-export interface AuthRequestPayload {
-  email: string;
-}
+/** An email address or a phone number, in any of the usual ways to write one */
+export type SignInContact = { email: string } | { phone: string };
 
-export interface AuthVerifyPayload {
-  email: string;
-  token: string;
+export type AuthVerifyPayload = SignInContact & { token: string };
+
+/** Who is signed in: an address, or the last digits of a phone number */
+export interface AuthStatus {
+  email?: string;
+  phone_digits?: string;
 }
 
 export interface AuthResponse {
@@ -460,10 +462,11 @@ export interface UserWatch {
   status: string;
   created_at: string;
   notified_at: string | null;
-  phone_digits?: string | null; // Last digits of the number it also texts
+  phone_digits?: string | null; // Last digits of the number it texts
+  has_email?: boolean; // Only for someone who signed in by phone
 }
 
-export const requestAuthCode = async (payload: AuthRequestPayload): Promise<AuthResponse> => {
+export const requestAuthCode = async (payload: SignInContact): Promise<AuthResponse> => {
   const response = await fetch(`${API_BASE_URL}/auth/request`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -472,12 +475,12 @@ export const requestAuthCode = async (payload: AuthRequestPayload): Promise<Auth
   return handleResponse<AuthResponse>(response);
 };
 
-export const getAuthStatus = async (): Promise<{ email: string }> => {
+export const getAuthStatus = async (): Promise<AuthStatus> => {
   const response = await fetch(`${API_BASE_URL}/auth/status`, {
     method: "GET",
     credentials: "include",
   });
-  return handleResponse<{ email: string }>(response);
+  return handleResponse<AuthStatus>(response);
 };
 
 export const verifyAuthCode = async (payload: AuthVerifyPayload): Promise<AuthResponse> => {
@@ -529,18 +532,24 @@ export const stopAlerts = async (token: string): Promise<{ message: string }> =>
 
 // === Text Message Alerts ===
 
-/**
- * How many active watches can have the same phone number, or 0 if texts aren't available.
- * An older backend doesn't have this endpoint.
- */
-export const getTextWatchLimit = async (): Promise<number> => {
+export interface TextOptions {
+  /** How many active watches can have the same phone number, or 0 if texts aren't available */
+  watchLimit: number;
+  canSignIn: boolean;
+}
+
+/** An older backend doesn't have this endpoint, or doesn't say anything about signing in. */
+export const getTextOptions = async (): Promise<TextOptions> => {
   const response = await fetch(`${API_BASE_URL}/sms`);
-  if (!response.ok) return 0;
-  const { available, watch_limit } = await response.json();
-  return available === true ? watch_limit : 0;
+  if (!response.ok) return { watchLimit: 0, canSignIn: false };
+  const { available, watch_limit, sign_in } = await response.json();
+  return { watchLimit: available === true ? watch_limit : 0, canSignIn: sign_in === true };
 };
 
-/** Deletes the phone number from all of the user's watches, which go on by email. */
+/**
+ * Deletes the phone number from all of the user's watches, which go on by email. Watches
+ * without an email address are cancelled, if the user signed in by phone.
+ */
 export const stopTexts = async (): Promise<{ message: string }> => {
   const response = await fetch(`${API_BASE_URL}/user/sms`, {
     method: "DELETE",
