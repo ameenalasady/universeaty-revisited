@@ -384,6 +384,9 @@ class McMasterTimetableClient:
             log.warning(f"Watch request failed: Term '{term['name']}' is finished.")
             raise TermFinishedError(term["name"])
 
+    def _finished_term_ids(self) -> set[str]:
+        return {t["id"] for t in self.get_terms() if is_term_finished(t["name"])}
+
     def _require_contact(self, email: str | None, phone: str | None):
         """Raises an error if there is no email address or number, or a bad address."""
         if not (email or phone) or (
@@ -527,13 +530,15 @@ class McMasterTimetableClient:
                 section_key=section_key,
                 section_display=section_display_name,
                 phone=phone,
+                phone_limit=self.sms.watch_limit,
+                finished_term_ids=self._finished_term_ids(),
             )
             log.info(
                 f"Request processed successfully by storage. Message: '{success_message}', ID: {request_id}"
             )
             return success_message, request_id  # Return the success tuple
 
-        except (AlreadyPendingError, DatabaseError) as db_err:
+        except (AlreadyPendingError, DatabaseError, InvalidInputError) as db_err:
             # Log is done inside storage, just re-raise
             log.warning(
                 f"Watch request failed due to storage error: {type(db_err).__name__}"
@@ -642,6 +647,8 @@ class McMasterTimetableClient:
             course_code=course_code,
             sections_data=valid_sections_to_add,
             phone=phone,
+            phone_limit=self.sms.watch_limit,
+            finished_term_ids=self._finished_term_ids(),
         )
 
     def _check_watched_courses(self):
@@ -673,9 +680,7 @@ class McMasterTimetableClient:
             )
             return
 
-        finished_term_ids = {
-            term["id"] for term in self.get_terms() if is_term_finished(term["name"])
-        }
+        finished_term_ids = self._finished_term_ids()
         pending_count = len(pending_requests)
         pending_requests = [
             req for req in pending_requests if req["term_id"] not in finished_term_ids

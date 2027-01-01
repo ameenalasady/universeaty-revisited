@@ -7,13 +7,13 @@ import os
 import sqlite3
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from .alert_links import address_id
 from .config import DATABASE_PATH
-from .exceptions import AlreadyPendingError, DatabaseError
+from .exceptions import AlreadyPendingError, DatabaseError, PhoneWatchLimitError
 
 log = logging.getLogger(__name__)
 
@@ -41,6 +41,10 @@ class RequestStorage:
     # try to email it, and enough failed emails pause everyone's alerts.
     PHONE_ONLY_PREFIX = "phone:"
     STATUS_PENDING_TEXT = "pending_text"
+    # Ends the message about a watch that was saved without the number entered for it
+    EMAIL_ONLY_NOTE = (
+        " This number is on as many watches as it can be, so this one is by email only."
+    )
     IS_PENDING = f"status IN ('{STATUS_PENDING}', '{STATUS_PENDING_TEXT}')"
 
     def __init__(self, db_path: str = DATABASE_PATH):
@@ -255,6 +259,30 @@ class RequestStorage:
                             f"Error closing DB connection during health check: {close_err}"
                         )
 
+    def _has_room_for_watch(
+        self,
+        cursor: sqlite3.Cursor,
+        phone: str,
+        term_id: str,
+        section_key: str,
+        limit: int,
+        finished_term_ids: Collection[str],
+    ) -> bool:
+        """
+        Whether a number can be on a watch of this section. Other pending watches count
+        once per section, and not at all if their term is over, as nothing ends those.
+        """
+        rows = cursor.execute(
+            f"SELECT DISTINCT term_id, section_key FROM {self.WATCH_REQUESTS_TABLE} WHERE phone = ? AND {self.IS_PENDING}",
+            (phone,),
+        )
+        others = {
+            (row["term_id"], row["section_key"])
+            for row in rows
+            if row["term_id"] not in finished_term_ids
+        } - {(term_id, section_key)}
+        return len(others) < limit
+
     def _save_watch(
         self,
         cursor: sqlite3.Cursor,
@@ -264,13 +292,16 @@ class RequestStorage:
         course_code: str,
         section_key: str,
         section_display: str,
+        phone_limit: int | None,
+        finished_term_ids: Collection[str],
     ) -> tuple[str, int, bool]:
         """
         Adds one watch, or makes an earlier one for the same person active again. The
         person is the email address, or the number if there is no address.
 
         A number is added to a pending watch that has none, but never replaces one:
-        nobody has shown that the address or the number is theirs.
+        nobody has shown that the address or the number is theirs. If the number is on
+        phone_limit watches already, this one is by email only, or refused without one.
 
         Returns a message, the request ID, and whether anything changed.
         """
@@ -278,11 +309,26 @@ class RequestStorage:
         person = email or f"{self.PHONE_ONLY_PREFIX}{address_id(phone)}"
         agreed_at = datetime.now(UTC).isoformat(timespec="seconds") if phone else None
         section = f"{course_code} {section_display}"
+        note = ""
 
         existing = cursor.execute(
             f"SELECT id, status, phone FROM {self.WATCH_REQUESTS_TABLE} WHERE email = ? AND term_id = ? AND section_key = ?",
             (person, term_id, section_key),
         ).fetchone()
+        uses_phone = phone and not (
+            existing and existing["status"] == status and existing["phone"]
+        )
+        if (
+            uses_phone
+            and phone_limit is not None
+            and not self._has_room_for_watch(
+                cursor, phone, term_id, section_key, phone_limit, finished_term_ids
+            )
+        ):
+            if not email:
+                raise PhoneWatchLimitError(phone_limit)
+            phone = agreed_at = None
+            note = self.EMAIL_ONLY_NOTE
         if not existing:
             cursor.execute(
                 f"INSERT INTO {self.WATCH_REQUESTS_TABLE} (email, phone, phone_agreed_at, term_id, course_code, section_key, section_display, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
@@ -299,7 +345,7 @@ class RequestStorage:
             )
             request_id = cursor.lastrowid
             return (
-                f"Successfully added new watch request (ID: {request_id}) for {section}.",
+                f"Successfully added new watch request (ID: {request_id}) for {section}.{note}",
                 request_id,
                 True,
             )
@@ -312,7 +358,7 @@ class RequestStorage:
                 (status, phone, agreed_at, request_id),
             )
             return (
-                f"Successfully reactivated your previous watch request (ID: {request_id}) for {section}.",
+                f"Successfully reactivated your previous watch request (ID: {request_id}) for {section}.{note}",
                 request_id,
                 True,
             )
@@ -326,7 +372,7 @@ class RequestStorage:
                 request_id,
                 True,
             )
-        message = f"You already have an active pending watch request (ID: {request_id}) for {section}."
+        message = f"You already have an active pending watch request (ID: {request_id}) for {section}.{note}"
         if email and phone:
             # The same answer whichever number it has
             message += " To change its number, stop texts on the Manage page first."
@@ -339,6 +385,8 @@ class RequestStorage:
         term_id: str,
         course_code: str,
         sections: list[dict[str, str]],
+        phone_limit: int | None,
+        finished_term_ids: Collection[str],
     ) -> list[tuple[str, int, bool]]:
         """Calls _save_watch for each section, in one transaction."""
         with self.db_lock:
@@ -357,6 +405,8 @@ class RequestStorage:
                         course_code,
                         section["section_key"],
                         section.get("section_display", "Unknown Section"),
+                        phone_limit,
+                        finished_term_ids,
                     )
                     for section in sections
                 ]
@@ -380,6 +430,8 @@ class RequestStorage:
         section_key: str,
         section_display: str,
         phone: str | None = None,
+        phone_limit: int | None = None,
+        finished_term_ids: Collection[str] = frozenset(),
     ) -> tuple[str, int]:
         """
         Adds a new watch request or reactivates an existing one in storage.
@@ -392,17 +444,26 @@ class RequestStorage:
             section_key: The unique section key.
             section_display: A user-friendly name for the section (e.g., "LEC C01").
             phone: The number to text, or None to only email them.
+            phone_limit: How many pending watches can have the same number.
+            finished_term_ids: Terms whose watches don't count towards that.
 
         Returns:
             A tuple: (str message, int request_id) on success.
 
         Raises:
             AlreadyPendingError: If an active pending request already exists.
+            PhoneWatchLimitError: If the number can't be on more, and there is no email.
             DatabaseError: If any database operation fails.
         """
         section = {"section_key": section_key, "section_display": section_display}
         [(message, request_id, changed)] = self._save_watches(
-            email, phone, term_id, course_code, [section]
+            email,
+            phone,
+            term_id,
+            course_code,
+            [section],
+            phone_limit,
+            finished_term_ids,
         )
         if not changed:
             raise AlreadyPendingError(course_code, section_display, request_id, message)
@@ -415,6 +476,8 @@ class RequestStorage:
         course_code: str,
         sections_data: list[dict[str, str]],
         phone: str | None = None,
+        phone_limit: int | None = None,
+        finished_term_ids: Collection[str] = frozenset(),
     ) -> tuple[list[str], list[int]]:
         """
         Adds or reactivates multiple watch requests in a single transaction.
@@ -425,13 +488,23 @@ class RequestStorage:
             course_code: Course code.
             sections_data: List of dicts, each with 'section_key' and 'section_display'.
             phone: The number to text, or None to only email them.
+            phone_limit: How many pending watches can have the same number.
+            finished_term_ids: Terms whose watches don't count towards that.
 
         Returns:
             Tuple containing:
                 - List of messages, one for each section.
                 - List of the request IDs that were added or changed.
         """
-        results = self._save_watches(email, phone, term_id, course_code, sections_data)
+        results = self._save_watches(
+            email,
+            phone,
+            term_id,
+            course_code,
+            sections_data,
+            phone_limit,
+            finished_term_ids,
+        )
         return (
             [message for message, _, _ in results],
             [request_id for _, request_id, changed in results if changed],

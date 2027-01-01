@@ -7,7 +7,7 @@ import {
   getCourseStats,
   getSectionHistory,
   getTermbundle,
-  getTextsAvailable,
+  getTextWatchLimit,
   Term,
   CourseDetails,
   WatchRequestPayload,
@@ -111,10 +111,10 @@ export const useSectionHistory = (
   });
 };
 
-export const useTextsAvailable = () => {
-  return useQuery<boolean, Error>({
-    queryKey: ["textsAvailable"],
-    queryFn: getTextsAvailable,
+export const useTextWatchLimit = () => {
+  return useQuery<number, Error>({
+    queryKey: ["textWatchLimit"],
+    queryFn: getTextWatchLimit,
     staleTime: 1000 * 60 * 1,
     retry: false, // Until it is known, only email is offered
   });

@@ -176,6 +176,11 @@ class SmsAlerts:
             return Refusal.PAUSED
         return self._storage.refusal(phone, self._settings, balance)
 
+    @property
+    def watch_limit(self) -> int:
+        """How many pending watches can have the same number."""
+        return self._settings.watch_limit if self._settings else 0
+
     def must_wait(self, phone: str) -> bool:
         """
         Whether an alert that is only a text has to wait for now. Checked every cycle

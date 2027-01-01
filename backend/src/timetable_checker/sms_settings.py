@@ -29,6 +29,8 @@ class SmsSettings:
     daily_limit: int
     total_limit: int
     daily_limit_all: int
+    # Pending watches that can have the same number
+    watch_limit: int
 
     def __repr__(self) -> str:
         return "SmsSettings(...)"  # keeps the secret out of logs and tracebacks
@@ -86,6 +88,7 @@ def load_sms_settings(
         daily_limit=count("SMS_DAILY_LIMIT", 3),
         total_limit=count("SMS_TOTAL_LIMIT", 15),
         daily_limit_all=count("SMS_DAILY_LIMIT_ALL", 100),
+        watch_limit=count("SMS_WATCH_LIMIT", 2),
     )
     if not any(v.strip() for k, v in env.items() if k.startswith("TWILIO_")):
         return None, []  # not set up, which is fine

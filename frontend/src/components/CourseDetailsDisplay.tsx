@@ -5,7 +5,7 @@ import {
   useAddBatchWatchRequest,
   useTerms,
   useTermbundle,
-  useTextsAvailable,
+  useTextWatchLimit,
 } from "@/hooks/useCourseData";
 import { useCourseSelection } from "@/hooks/useCourseSelection";
 import CourseDetailsSkeleton from "./CourseDetailsSkeleton";
@@ -50,14 +50,14 @@ export const CourseDetailsDisplay: React.FC = () => {
   } = useCourseDetails(selectedTerm, selectedCourse);
   const { data: terms } = useTerms();
   const { data: termbundle } = useTermbundle();
-  const { data: textsAvailable = false } = useTextsAvailable();
+  const { data: textWatchLimit = 0 } = useTextWatchLimit();
 
   // --- Local UI State ---
   const [watchSection, setWatchSection] = useState<CourseDetailsSection | null>(null);
   const [isWatchDialogOpen, setIsWatchDialogOpen] = useState(false);
   const [isBatchMode, setIsBatchMode] = useState(false);
   // Decided when the dialog opens, so that the phone field can't come or go while it is open
-  const [offersTexts, setOffersTexts] = useState(false);
+  const [dialogTextLimit, setDialogTextLimit] = useState(0);
   const [showDonationBanner, setShowDonationBanner] = useState(false);
   const [historyHours, setHistoryHours] = useState(72);
   const [isDescriptionExpanded, setIsDescriptionExpanded] = useState(false);
@@ -125,10 +125,10 @@ export const CourseDetailsDisplay: React.FC = () => {
     (section: CourseDetailsSection | null) => {
       setWatchSection(section);
       setIsBatchMode(!section);
-      setOffersTexts(textsAvailable);
+      setDialogTextLimit(textWatchLimit);
       setIsWatchDialogOpen(true);
     },
-    [textsAvailable]
+    [textWatchLimit]
   );
 
   const handleWatchSubmit = useCallback(
@@ -142,7 +142,7 @@ export const CourseDetailsDisplay: React.FC = () => {
 
       try {
         localStorage.setItem("universeaty_userEmail", contacts.email ?? "");
-        if (offersTexts) localStorage.setItem("universeaty_userPhone", contacts.phone ?? "");
+        if (dialogTextLimit) localStorage.setItem("universeaty_userPhone", contacts.phone ?? "");
       } catch (e) {
         console.warn("Failed to save contacts to localStorage:", e);
       }
@@ -197,7 +197,7 @@ export const CourseDetailsDisplay: React.FC = () => {
       selectedCourse,
       watchSection,
       isBatchMode,
-      offersTexts,
+      dialogTextLimit,
       closedSections,
       addWatchMutation,
       addBatchWatchMutation,
@@ -443,7 +443,7 @@ export const CourseDetailsDisplay: React.FC = () => {
         isBatch={isBatchMode}
         termName={termName}
         courseCode={selectedCourse}
-        offersTexts={offersTexts}
+        textWatchLimit={dialogTextLimit}
         onSubmit={handleWatchSubmit}
         isPending={isBatchMode ? addBatchWatchMutation.isPending : addWatchMutation.isPending}
       />

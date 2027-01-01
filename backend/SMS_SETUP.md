@@ -18,6 +18,7 @@ Set these in `backend/.env` and restart the backend. The first four are required
 | `SMS_DAILY_LIMIT` | `3` | Texts to one number in 24 hours |
 | `SMS_TOTAL_LIMIT` | `15` | Texts to one number, ever, even if it is removed and entered again |
 | `SMS_DAILY_LIMIT_ALL` | `100` | Texts to everyone together in 24 hours |
+| `SMS_WATCH_LIMIT` | `2` | Active watches that can have the same number |
 
 `SMS_CODE_LIMIT` and `SMS_CODE_LIMIT_ALL` aren't used any more. You can delete them.
 
@@ -26,6 +27,7 @@ Set these in `backend/.env` and restart the backend. The first four are required
 - In the Watch popup, people enter an email address, a Canadian mobile number or both. The terms are next to the phone field, and the time they agreed is saved with the watch. Nobody signs in or confirms a code, so the limits below also protect people whose number someone else enters.
 - **Both:** the text is sent after the email was accepted. Texts have their own queue, so they can't delay or fail an email.
 - **Only a number:** the text is the alert, and the watch ends once it is sent. While texts are paused, or a daily limit or the credit is used up, the watch stays pending and is tried again later.
+- A number can be on 2 active watches at a time. Further ones are saved by email only, or refused if there is no email address. A place is free again after the alert, when the term is over, or when the texts or the watch are stopped.
 - While texts aren't available, the popup asks only for an email address.
 - A number is deleted from a watch when the watch is cancelled, when its owner stops texts on the Manage page or replies STOP, and an hour or two after the alert. The limits are counted from keyed hashes, which are kept.
 - Sections that open together are one text of one segment (136 characters, [Twilio's limit for a Canadian long code](https://www.twilio.com/en-us/guidelines/ca/sms)).

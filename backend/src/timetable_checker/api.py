@@ -91,6 +91,7 @@ try:
         TimetableCheckerBaseError,
     )
     from .phone_numbers import describe_contacts, normalize_canadian_number
+    from .request_storage import RequestStorage
     from .terms import is_term_finished
     from .timetable_client import McMasterTimetableClient
 except ImportError as e:
@@ -1309,6 +1310,12 @@ def add_batch_watch_request():
             section_keys=[str(k).strip() for k in section_keys],
         )
 
+        by_email = sum(m.endswith(RequestStorage.EMAIL_ONLY_NOTE) for m in messages)
+        if by_email:
+            note = (
+                f" A phone number can be on {active_client.sms.watch_limit} active "
+                f"watches at a time, so {by_email} of them will alert by email only."
+            )
         return jsonify(
             {
                 "message": f"Successfully processed {len(request_ids)} sections.{note}",
@@ -1744,13 +1751,17 @@ def cancel_user_watch(request_id):
 @app.route("/sms", methods=["GET"])
 def get_sms_availability():
     """
-    Returns whether a new watch can have a phone number: {"available": true or false}.
+    Returns whether a new watch can have a phone number, and how many active watches the
+    same number can be on: {"available": true or false, "watch_limit": 2}.
     The reason, the balance and the budget stay private.
     """
     active_client = get_client_or_abort()
     if isinstance(active_client, tuple):
         return active_client
-    return jsonify({"available": active_client.sms.refusal() is None}), 200
+    sms = active_client.sms
+    return jsonify(
+        {"available": sms.refusal() is None, "watch_limit": sms.watch_limit}
+    ), 200
 
 
 @app.route("/user/sms", methods=["DELETE"])

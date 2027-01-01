@@ -20,6 +20,7 @@ import pytest
 
 from timetable_checker import api, email_utils, sms_storage, twilio_api
 from timetable_checker.alert_links import create_stop_token
+from timetable_checker.exceptions import PhoneWatchLimitError
 from timetable_checker.phone_numbers import normalize_canadian_number
 from timetable_checker.request_storage import RequestStorage
 from timetable_checker.sms_alerts import MAX_TEXT_LENGTH, SmsAlerts, build_alert_text
@@ -28,6 +29,8 @@ from timetable_checker.sms_storage import Balance, Refusal
 
 from .alert_helpers import (
     FALL,
+    TERMS,
+    WINTER,
     Outbox,
     expire_backoff,
     make_client,
@@ -148,7 +151,7 @@ def test_settings_defaults():
     assert (settings.budget, settings.cost_per_text) == (12_000_000, 20_000)
     assert settings.min_balance == 1_000_000
     assert (settings.daily_limit, settings.total_limit) == (3, 15)
-    assert settings.daily_limit_all == 100
+    assert (settings.daily_limit_all, settings.watch_limit) == (100, 2)
     assert ENV["TWILIO_API_KEY_SECRET"] not in repr(settings)
 
 
@@ -170,6 +173,7 @@ def test_not_set_up_is_not_a_problem():
         {"SMS_DAILY_LIMIT": "-1"},
         {"SMS_TOTAL_LIMIT": "1.5"},
         {"SMS_DAILY_LIMIT_ALL": "many"},
+        {"SMS_WATCH_LIMIT": "-2"},
     ],
 )
 def test_wrong_settings_turn_texts_off(change):
@@ -275,7 +279,7 @@ def http(tmp_path, twilio):
     seats = {FALL: {COURSE: {**dict.fromkeys(FULL, 0), OPEN: 5}}}
     client = make_client(tmp_path, seats)
     client.courses = {FALL: [COURSE]}
-    client.sms = make_sms(client.db_path)
+    client.sms = make_sms(client.db_path, SMS_WATCH_LIMIT="100")
     api.limiter.enabled = False
     with (
         patch.object(api, "client", client),
@@ -463,7 +467,10 @@ UNAVAILABLE = [use_up, pause, turn_off]
 
 def test_available(http):
     response = http.get("/sms")
-    assert (response.status_code, response.json) == (200, {"available": True})
+    assert (response.status_code, response.json) == (
+        200,
+        {"available": True, "watch_limit": 100},
+    )
     assert response.headers["Cache-Control"] == "public, max-age=60"
 
 
@@ -471,7 +478,7 @@ def test_available(http):
 @pytest.mark.parametrize("send", [ask, ask_for_all])
 def test_unavailable(http, twilio, stop, send):
     stop(api.client, twilio)
-    assert http.get("/sms").json == {"available": False}
+    assert http.get("/sms").json["available"] is False
 
     response = send(http, phone=PHONE)
     assert response.status_code == 400
@@ -507,6 +514,97 @@ def test_number_that_had_all_its_texts(http, twilio):
     response = ask(http, email=STUDENT, phone=PHONE)
     assert response.status_code == 201 and "email only" in response.json["message"]
     assert ask(http, phone=OTHER_PHONE).status_code == 201
+
+
+@pytest.fixture
+def two_each(http):
+    """The API with the usual limit of two watches per number."""
+    api.client.sms = make_sms(api.client.db_path)
+    return http
+
+
+def test_third_watch_with_a_number(two_each):
+    assert ask(two_each, "C01", phone=PHONE).status_code == 201
+    assert ask(two_each, "C02", phone=PHONE).status_code == 201
+
+    response = ask(two_each, "C03", phone=PHONE)
+    assert response.status_code == 400
+    assert "2 active watches at a time" in response.json["error"]
+    assert len(saved(api.client)) == 2
+    assert ask(two_each, "C03", phone=OTHER_PHONE).status_code == 201
+
+    response = ask(two_each, "C03", email=STUDENT, phone=PHONE)
+    assert response.status_code == 201
+    assert "by email only" in response.json["message"]
+    assert saved(api.client)[-1] == (STUDENT, None, "pending")
+    # Still true when the same is entered again
+    response = ask(two_each, "C03", email=STUDENT, phone=PHONE)
+    assert response.status_code == 409
+    assert "by email only" in response.json["error"]
+    assert saved(api.client)[-1] == (STUDENT, None, "pending")
+
+
+def test_all_sections_with_a_number(two_each):
+    response = ask_for_all(two_each, phone=PHONE)
+    assert response.status_code == 400
+    assert "2 active watches at a time" in response.json["error"]
+    assert not saved(api.client)
+
+    assert ask_for_all(two_each, FULL[:2], phone=PHONE).status_code == 201
+    response = ask_for_all(two_each, email=STUDENT, phone=OTHER_PHONE)
+    assert response.status_code == 201
+    assert "so 1 of them will alert by email only" in response.json["message"]
+    assert saved(api.client)[2:] == [
+        (STUDENT, OTHER_PHONE, "pending"),
+        (STUDENT, OTHER_PHONE, "pending"),
+        (STUDENT, None, "pending"),
+    ]
+
+
+def test_same_section_counts_once(two_each):
+    ask(two_each, "C01", phone=PHONE)
+    ask(two_each, "C02", phone=PHONE)
+    for section in ("C01", "C02"):
+        response = ask(two_each, section, email=STUDENT, phone=PHONE)
+        assert "by email only" not in response.json["message"]
+    assert [phone for _, phone, _ in saved(api.client)] == [PHONE] * 4
+
+
+@pytest.mark.parametrize("status", ["notified", "error", "cancelled"])
+def test_ended_watches_make_room(two_each, status):
+    ask(two_each, "C01", phone=PHONE)
+    ask(two_each, "C02", phone=PHONE)
+    set_rows(api.client, status=status)
+    assert ask(two_each, "C03", phone=PHONE).status_code == 200 + 1
+    assert ask(two_each, "C01", phone=PHONE).status_code == 200
+    assert ask(two_each, "C02", phone=PHONE).status_code == 400
+
+
+def test_watches_of_finished_terms_make_room(two_each):
+    ask(two_each, "C01", phone=PHONE)
+    ask(two_each, "C02", phone=PHONE)
+    set_rows(api.client, term_id=WINTER)
+    assert ask(two_each, "C03", phone=PHONE).status_code == 400
+    ended = [TERMS[0], {"id": WINTER, "name": "Winter 2026"}]
+    with patch.object(api.client, "terms", ended):
+        assert ask(two_each, "C03", phone=PHONE).status_code == 201
+
+
+def test_competing_requests_stay_within_the_limit(two_each):
+    def add(section):
+        try:
+            api.client.storage.add_or_update_request(
+                None, FALL, COURSE, section, section, PHONE, phone_limit=2
+            )
+        except PhoneWatchLimitError:
+            pass
+
+    threads = [threading.Thread(target=add, args=(f"S{i}",)) for i in range(12)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert len(saved(api.client)) == 2
 
 
 def spend(client, phone, count, age=2 * sms_storage.DAY_SECONDS):

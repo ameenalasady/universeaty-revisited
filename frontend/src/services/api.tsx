@@ -526,10 +526,15 @@ export const stopAlerts = async (token: string): Promise<{ message: string }> =>
 
 // === Text Message Alerts ===
 
-/** Whether a watch can have a phone number. An older backend doesn't have this endpoint. */
-export const getTextsAvailable = async (): Promise<boolean> => {
+/**
+ * How many active watches can have the same phone number, or 0 if texts aren't available.
+ * An older backend doesn't have this endpoint.
+ */
+export const getTextWatchLimit = async (): Promise<number> => {
   const response = await fetch(`${API_BASE_URL}/sms`);
-  return response.ok && (await response.json()).available === true;
+  if (!response.ok) return 0;
+  const { available, watch_limit } = await response.json();
+  return available === true ? watch_limit : 0;
 };
 
 /** Deletes the phone number from all of the user's watches, which go on by email. */

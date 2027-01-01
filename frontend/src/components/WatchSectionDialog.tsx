@@ -100,8 +100,8 @@ interface WatchSectionDialogProps {
   isBatch?: boolean;
   termName: string;
   courseCode: string;
-  /** Whether to ask for a phone number too. Without it, only email is mentioned. */
-  offersTexts: boolean;
+  /** How many active watches can have the same phone number. With 0, only ask for an email. */
+  textWatchLimit: number;
   onSubmit: (contacts: WatchContacts) => void;
   isPending: boolean;
 }
@@ -114,13 +114,14 @@ export const WatchSectionDialog: React.FC<WatchSectionDialogProps> = ({
   isBatch = false,
   termName,
   courseCode,
-  offersTexts,
+  textWatchLimit,
   onSubmit,
   isPending,
 }) => {
   const [email, setEmail] = useState("");
   const [phone, setPhone] = useState("");
   const footerRef = useRef<HTMLDivElement>(null);
+  const offersTexts = textWatchLimit > 0;
 
   const isTouch = useMediaQuery("(pointer: coarse)");
   const isSheet = useMediaQuery("(max-width: 639px)");
@@ -275,14 +276,17 @@ export const WatchSectionDialog: React.FC<WatchSectionDialogProps> = ({
                 disabled={isPending}
               >
                 <p>
-                  Canadian mobile numbers only. By entering one, you agree to get texts about seats
-                  you watch, at any hour. Message and data rates may apply. Reply STOP to end.
+                  Canadian mobile numbers only, for up to {textWatchLimit} active watches at a time.
+                  By entering one, you agree to get texts about seats you watch, at any hour.
+                  Message and data rates may apply. Reply STOP to end.
                 </p>
               </ContactField>
             )}
             <p className="text-xs leading-relaxed text-muted-foreground">
               {offersTexts &&
-                "Texts stop when our credit for them runs out, so it's safest to enter your email too. "}
+                (isBatch && sections.length > textWatchLimit
+                  ? `Enter your email to watch all ${sections.length} sections. `
+                  : "Texts stop when our credit for them runs out, so it's safest to enter your email too. ")}
               {offersTexts ? "Email alerts" : "Alerts"} can land in your spam folder, so check there
               too. If you find one, mark it as &ldquo;Not spam&rdquo;.
             </p>
