@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { requestAuthCode, verifyAuthCode, logoutUser, getAuthStatus } from "../services/api";
+import TextAlerts from "../components/TextAlerts";
 import WatchDashboard from "../components/WatchDashboard";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
@@ -170,7 +171,8 @@ export const ManageWatches: React.FC = () => {
             <LogOut /> Logout
           </Button>
         </CardHeader>
-        <CardContent className="py-5 sm:py-6">
+        <CardContent className="space-y-5 py-5 sm:space-y-6 sm:py-6">
+          <TextAlerts />
           <WatchDashboard />
         </CardContent>
       </Card>
