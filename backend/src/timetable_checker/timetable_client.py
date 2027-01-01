@@ -67,7 +67,10 @@ MAX_FAILED_GROUPS_IN_A_ROW = 3
 
 
 def _format_timeblocks_for_email(timeblocks: list[dict[str, Any]] | None) -> str | None:
-    """Format timeblocks into a human-readable schedule string for email."""
+    """
+    Format timeblocks into a human-readable schedule string for email. Days with the same
+    times share them, for example "Mon, Wed 08:30–09:20; Thu 10:30–11:20".
+    """
     if not timeblocks:
         return None
     grouped: dict[str, list[str]] = {}
@@ -84,7 +87,12 @@ def _format_timeblocks_for_email(timeblocks: list[dict[str, Any]] | None) -> str
             grouped[day_name].append(time_range)
     if not grouped:
         return None
-    return " | ".join(f"{day} {', '.join(times)}" for day, times in grouped.items())
+    days_by_times: dict[str, list[str]] = {}
+    for day, times in grouped.items():
+        days_by_times.setdefault(", ".join(times), []).append(day)
+    return "; ".join(
+        f"{', '.join(days)} {times}" for times, days in days_by_times.items()
+    )
 
 
 class _TextAlert:
@@ -1067,9 +1075,7 @@ class McMasterTimetableClient:
                     "email": email,
                     "openings": new_openings,
                     "texts": texts,
-                    "check_time_str": datetime.now(UTC).strftime(
-                        "%Y-%m-%d %H:%M:%S UTC"
-                    ),
+                    "checked_at": datetime.now(UTC),
                 }
             )
         return {o["request_id"] for o in openings}
@@ -1477,7 +1483,7 @@ class McMasterTimetableClient:
         persistent, reused SMTP connection, and updates the database status and backoff
         bookkeeping of every request in them.
         Task shape: {'email': str, 'openings': list[dict], 'texts': dict[int, _TextAlert],
-        'check_time_str': str}
+        'checked_at': datetime}
         """
         sender = email_utils.PersistentSmtpSender()
         try:
@@ -1533,7 +1539,7 @@ class McMasterTimetableClient:
 
         stop_token = alert_links.create_stop_token(email)
         email_content = email_utils.create_seat_alert(
-            openings, alert_links.stop_page_url(stop_token), task["check_time_str"]
+            openings, alert_links.stop_page_url(stop_token), task["checked_at"]
         )
         if not email_content:
             log.error(f"Email generation failed for requests {req_ids}")

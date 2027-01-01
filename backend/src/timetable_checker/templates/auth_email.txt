@@ -1,14 +1,7 @@
-Hello,
+Your access code: {{ auth_code }}
 
-You requested an access code to manage your course watch requests on Universeaty. Here is your code:
-
-{{ auth_code }}
-
-Or, open this link to log in automatically:
+Or sign in to Universeaty with this link:
 {{ magic_link_url }}
 
-This code and link will expire in 15 minutes.
-
-If you didn't request this, you can safely ignore this email.
-
-(c) {{ current_year }} Universeaty.ca
+The code and the link work for {{ minutes }} minutes.
+Didn't ask for this? You can ignore this email.

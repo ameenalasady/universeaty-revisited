@@ -247,8 +247,8 @@ def test_one_alert_for_openings_in_several_groups(setup, outbox):
 
     subjects = {e["email"]: e["subject"] for e in outbox.sent}
     assert len(outbox.sent) == 2
-    assert "4 Sections Open" in subjects[EMAIL]
-    assert "2 Sections Open" in subjects[OTHER]
+    assert "4 sections open" in subjects[EMAIL]
+    assert "2 sections open" in subjects[OTHER]
     assert statuses(client)[failed] == "pending"
 
 
@@ -277,7 +277,7 @@ def test_overlapping_checks_send_no_duplicates(setup, outbox):
     run_workers(client)
     cycle(client)
     [email] = outbox.sent
-    assert "6 Sections Open" in email["subject"]
+    assert "6 sections open" in email["subject"]
     assert set(statuses(client).values()) == {"notified"}
     assert all(row["notify_fail_count"] == 0 for row in rows(client).values())
 

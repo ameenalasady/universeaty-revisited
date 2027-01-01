@@ -1,7 +1,7 @@
 import base64
 import re
 import smtplib
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlparse
 
@@ -91,8 +91,6 @@ def test_token_still_works_after_eleven_months():
 
 
 def real_now(tz):
-    from datetime import datetime
-
     return datetime.now(tz)
 
 
@@ -281,7 +279,7 @@ def send_alert(public_api_url):
     with patch.object(alert_links, "PUBLIC_API_URL", public_api_url):
         headers = alert_links.unsubscribe_headers(token)
     content = email_utils.create_seat_alert(
-        [OPENING], alert_links.stop_page_url(token), "now"
+        [OPENING], alert_links.stop_page_url(token), datetime.now(UTC)
     )
     sender = email_utils.PersistentSmtpSender()
     sender.send(EMAIL, *content, headers=headers)

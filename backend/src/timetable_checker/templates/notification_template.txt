@@ -1,40 +1,17 @@
-Hello,
+{{ section.course_code }} {{ section.name }}
+{{ section.seats }} open
 
-Good news! A seat has opened up in a McMaster University course section you're monitoring with Universeaty.
+Register in MyTimetable:
+{{ section.url }}
 
-Course: {{ course_code }}
-Term: {{ term_name }} ({{ term_id }})
-Section: {{ section_display }} (Key: {{ section_key }})
-Open seats: {{ open_seats }} (as of {{ check_time_str }})
-{%- if teacher %}
-Instructor: {{ teacher }}
-{%- endif %}
-{%- if schedule %}
-Schedule: {{ schedule }}
-{%- endif %}
-{%- if location %}
-Location: {{ location }}
-{%- endif %}
-{%- if is_online %}
-Online section
-{%- endif %}
+Seats go fast, so register soon.
 
-Visit MyTimetable to register:
-{{ SPECIFIC_MYTIMETABLE_URL }}
+{% for detail in section.details %}
+{{ detail }}
+{% endfor %}
 
-Seats fill quickly - availability is not guaranteed.
 
-You are receiving this alert because you requested to be notified about open seats for this section. You will not receive more alerts for this specific request (ID: {{ request_id }}).
+You get this alert once, and your watch has now ended. If you miss the seat, watch the section again:
+{{ site_url }}
 
-Need to monitor this section again, or others? Set up a new request at https://universeaty.ca
-
-Support Universeaty: https://ko-fi.com/ameenalasady
-Issues or feedback: https://github.com/ameenalasady/universeaty-revisited/issues
-
-Thank you for using Universeaty!
-The Universeaty Team
-{%- if stop_url %}
-
-Don't want these emails, or didn't ask for them? Stop all my alerts:
-{{ stop_url }}
-{%- endif %}
+{% include "alert_footer.txt" %}

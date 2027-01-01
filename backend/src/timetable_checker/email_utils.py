@@ -19,6 +19,7 @@ from jinja2 import (
 
 # --- Import Configuration First ---
 from .config import (
+    AUTH_TOKEN_EXPIRY_MINUTES,
     DATABASE_PATH,
     EMAIL_CONFIG_PROBLEMS,
     EMAIL_DAILY_WARN_THRESHOLDS,
@@ -36,11 +37,13 @@ from .config import (
     PRIMARY_SMTP_USERNAME,
     SMTP_CIRCUIT_COOLDOWN_SECONDS,
     SMTP_CIRCUIT_FAILURE_THRESHOLD,
+    SUPPORT_LINK,
     TEMPLATE_DIR,
-    TEMPLATE_FILENAME,
+    UNIVERSEATY_URL,
 )
 from .email_quota import DailyQuota
 from .exceptions import EmailRecipientInvalidError
+from .terms import TORONTO
 
 # --- SMTP Connection Settings ---
 SMTP_SERVER = "smtp.gmail.com"
@@ -52,10 +55,10 @@ SMTP_CONNECTION_MAX_AGE_SECONDS = 540
 # Gmail's limit can lift at any time within 24 hours, so this is kept short.
 SENDING_LIMIT_PAUSE_SECONDS = 15 * 60
 
-# Plain-text counterpart of TEMPLATE_FILENAME
-NOTIFICATION_TEXT_TEMPLATE = "notification_template.txt"
-COMBINED_TEMPLATE = "combined_notification_template.html"
-COMBINED_TEXT_TEMPLATE = "combined_notification_template.txt"
+# Each of these has an .html and a .txt file
+ALERT_TEMPLATE = "notification_template"
+COMBINED_ALERT_TEMPLATE = "combined_notification_template"
+AUTH_TEMPLATE = "auth_email"
 
 # How many sections a combined alert describes in full. Any others are still named,
 # with their open seats, in a short list under their course. Gmail cuts off emails
@@ -75,6 +78,14 @@ try:
         jinja_env = Environment(
             loader=FileSystemLoader(TEMPLATE_DIR),
             autoescape=select_autoescape(["html", "xml"]),  # Good practice
+            trim_blocks=True,
+            lstrip_blocks=True,
+        )
+        site_url = UNIVERSEATY_URL.rstrip("/")
+        jinja_env.globals.update(
+            site_url=site_url,
+            manage_url=f"{site_url}/?view=manage",
+            support_url=SUPPORT_LINK,
         )
         log.info(f"Jinja2 Environment initialized. Template directory: {TEMPLATE_DIR}")
     else:
@@ -305,6 +316,14 @@ def _record_daily_send():
 # --- Email Content Generation ---
 
 
+def _one_line(value: Any) -> str:
+    """
+    Course data comes from MyTimetable. A line break or another control character in it
+    must not reach the subject, which can't have any, or add lines to the text version.
+    """
+    return " ".join(re.sub(r"[\x00-\x1f\x7f]", " ", str(value or "")).split())
+
+
 def _mytimetable_url(term_id: str, course_code: str) -> str:
     return (
         f"https://mytimetable.mcmaster.ca/criteria.jsp?term={term_id}"
@@ -312,17 +331,26 @@ def _mytimetable_url(term_id: str, course_code: str) -> str:
     )
 
 
-def _render_alert(
-    html_template: str, text_template: str, context: dict[str, Any]
-) -> tuple[str, str] | None:
-    """Renders both versions of an alert. Returns None (logged) if that fails."""
+def _toronto_time(moment: datetime) -> str:
+    """For example "Jan 5, 2:05 PM"."""
+    local = moment.astimezone(TORONTO)
+    return f"{local:%b} {local.day}, {local.hour % 12 or 12}:{local:%M %p}"
+
+
+def _render(name: str, context: dict[str, Any]) -> tuple[str, str] | None:
+    """
+    Renders the HTML and the text version of an email. Returns None (logged) if that fails.
+
+    Args:
+        name: The name that both template files start with.
+    """
     if not jinja_env:  # Check if Jinja2 setup failed earlier
         log.error("Cannot generate email content: Jinja2 environment not initialized.")
         return None
     try:
         return (
-            jinja_env.get_template(html_template).render(context),
-            jinja_env.get_template(text_template).render(context),
+            jinja_env.get_template(f"{name}.html").render(context),
+            jinja_env.get_template(f"{name}.txt").render(context),
         )
     except TemplateNotFound as e:
         log.error(f"Jinja2 template '{e.name}' not found in {TEMPLATE_DIR}")
@@ -330,159 +358,110 @@ def _render_alert(
         log.error(f"Jinja2 template syntax error in '{e.name}': {e} (Line: {e.lineno})")
     except Exception as e:
         # Catch other potential rendering errors (e.g., UndefinedError)
-        log.exception(f"Error rendering Jinja2 template '{html_template}': {e}")
+        log.exception(f"Error rendering Jinja2 template '{name}': {e}")
     return None
 
 
-def _utc_now_str() -> str:
-    return datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S UTC")
+def _describe_section(opening: dict[str, Any]) -> dict[str, Any]:
+    """What the templates show of an opening. Details that are missing are left out."""
+    seats = opening["open_seats"]
+    course_code = _one_line(opening["course_code"])
+    location = _one_line(opening.get("location"))
+    details = [
+        _one_line(opening.get("teacher")),
+        _one_line(opening.get("schedule")),
+        location,
+        # The location can say so already
+        "Online"
+        if opening.get("is_online") and "online" not in location.lower()
+        else "",
+    ]
+    return {
+        "course_code": course_code,
+        "term": _one_line(opening["term_name"]),
+        "name": _one_line(opening["section_display"]),
+        "seats": f"{seats} seat{'' if seats == 1 else 's'}",
+        "details": [detail for detail in details if detail],
+        "url": _mytimetable_url(opening["term_id"], course_code),
+    }
 
 
 def create_seat_alert(
-    openings: list[dict[str, Any]], stop_url: str, check_time_str: str
+    openings: list[dict[str, Any]], stop_url: str | None, checked_at: datetime
 ) -> tuple[str, str, str] | None:
     """
     Generates the subject, HTML body and plain-text body for one or more openings.
 
     Args:
-        openings: One dict per section, with the keyword arguments of
-                  create_notification_email that describe it.
+        openings: One dict per section, with term_id, term_name, course_code,
+                  section_display and open_seats, and if known teacher, schedule,
+                  location and is_online.
         stop_url: The page where the recipient can stop all their alerts.
-        check_time_str: When the seats were seen, for display.
+        checked_at: When the seats were seen. It is in the subject, so that mail apps
+                    don't put a later alert for the same section in the same thread.
+
+    Returns:
+        A tuple containing (subject, html_body, text_body) if successful, otherwise None.
     """
-    if len(openings) == 1:
-        return create_notification_email(
-            **openings[0], stop_url=stop_url, check_time_str=check_time_str
-        )
-    return _create_combined_email(openings, stop_url, check_time_str)
+    sections = [_describe_section(opening) for opening in openings]
+    if len(sections) == 1:
+        [section] = sections
+        section["details"].insert(0, section["term"])
+        template = ALERT_TEMPLATE
+        context = {"section": section}
+        # The essentials first: phones show about 35 characters
+        what = f"{section['course_code']} {section['name']}: {section['seats']} open"
+    else:
+        courses = _group_by_course(sections)
+        template = COMBINED_ALERT_TEMPLATE
+        context = {"sections": sections, "courses": courses}
+        # The same course can be open in two terms
+        codes = list(dict.fromkeys(course["course_code"] for course in courses))
+        where = " and ".join(codes[:2])
+        if len(codes) > 2:
+            where = f"{codes[0]}, {codes[1]} and {len(codes) - 2} more"
+        what = f"{len(sections)} sections open in {where}"
+
+    subject = f"{what} ({_toronto_time(checked_at)})"
+    bodies = _render(template, {**context, "subject": subject, "stop_url": stop_url})
+    return (subject, *bodies) if bodies else None
 
 
-def _create_combined_email(
-    openings: list[dict[str, Any]], stop_url: str, check_time_str: str
-) -> tuple[str, str, str] | None:
-    """Generates one alert for several sections, grouped by course and term."""
-    courses: dict[tuple[str, str], dict[str, Any]] = {}
-    for position, opening in enumerate(openings):
-        key = (opening["term_id"], opening["course_code"])
+def _group_by_course(sections: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Groups the sections of an alert by course and term, which the URL stands for."""
+    courses: dict[str, dict[str, Any]] = {}
+    for position, section in enumerate(sections):
         course = courses.setdefault(
-            key,
+            section["url"],
             {
-                "course_code": opening["course_code"],
-                "term_name": opening["term_name"],
-                "term_id": opening["term_id"],
-                "url": _mytimetable_url(*key),
+                "course_code": section["course_code"],
+                "term": section["term"],
+                "url": section["url"],
                 "detailed": [],
                 "brief": [],
             },
         )
         is_detailed = position < MAX_DETAILED_SECTIONS
-        course["detailed" if is_detailed else "brief"].append(opening)
-
-    # The same course can be open in two terms
-    codes = list(dict.fromkeys(c["course_code"] for c in courses.values()))
-    if len(codes) <= 2:
-        where = " and ".join(codes)
-    else:
-        where = f"{codes[0]}, {codes[1]} and {len(codes) - 2} More"
-
-    bodies = _render_alert(
-        COMBINED_TEMPLATE,
-        COMBINED_TEXT_TEMPLATE,
-        {
-            "courses": list(courses.values()),
-            "total": len(openings),
-            "check_time_str": check_time_str,
-            "stop_url": stop_url,
-        },
-    )
-    if not bodies:
-        return None
-    subject = f"Universeaty Course Alert: {len(openings)} Sections Open in {where}"
-    return subject, *bodies
-
-
-def create_notification_email(
-    course_code: str,
-    term_name: str,
-    term_id: str,
-    section_display: str,
-    section_key: str,
-    open_seats: int,
-    request_id: int,
-    teacher: str | None = None,
-    schedule: str | None = None,
-    location: str | None = None,
-    is_online: bool = False,
-    stop_url: str | None = None,
-    check_time_str: str | None = None,
-) -> tuple[str, str, str] | None:
-    """
-    Generates the subject, HTML body and plain-text body for the course availability notification email
-    using the Jinja2 templating engine.
-
-    Args:
-        course_code: The course code (e.g., "COMPSCI 1JC3").
-        term_name: The term name (e.g., "Winter 2025").
-        term_id: The term ID.
-        section_display: The section display name (e.g., "LEC C01").
-        section_key: The section key.
-        open_seats: Number of open seats.
-        request_id: The watch request ID.
-        teacher: Optional instructor name.
-        schedule: Optional formatted schedule string (e.g., "Mon 08:30-09:20").
-        location: Optional room/location string.
-        is_online: Whether the section is offered online.
-        stop_url: The page where the recipient can stop all their alerts.
-        check_time_str: When the seats were seen, for display. Defaults to now.
-
-    Returns:
-        A tuple containing (subject, html_body, text_body) if successful, otherwise None.
-    """
-    subject = f"Universeaty Course Alert: Seats Open in {course_code}"
-    # This dictionary's keys must match the {{ variables }} in the template
-    context = {
-        "course_code": course_code,
-        "term_name": term_name,
-        "term_id": term_id,
-        "section_display": section_display,
-        "section_key": section_key,
-        "open_seats": open_seats,
-        "check_time_str": check_time_str or _utc_now_str(),
-        "request_id": request_id,
-        "SPECIFIC_MYTIMETABLE_URL": _mytimetable_url(term_id, course_code),
-        "teacher": teacher,
-        "schedule": schedule,
-        "location": location,
-        "is_online": is_online,
-        "stop_url": stop_url,
-    }
-    bodies = _render_alert(TEMPLATE_FILENAME, NOTIFICATION_TEXT_TEMPLATE, context)
-    return (subject, *bodies) if bodies else None
+        course["detailed" if is_detailed else "brief"].append(section)
+    return list(courses.values())
 
 
 def create_auth_email(
     auth_code: str, magic_link_url: str
 ) -> tuple[str, str, str] | None:
     """Generates the subject, HTML body and plain-text body for the auth email."""
-    if not jinja_env:
-        log.error("Cannot generate email content: Jinja2 environment not initialized.")
-        return None
-
+    # The dashboard counts these emails by this exact subject (CODE_SUBJECT)
     subject = "Your Universeaty Access Code"
-    context = {
-        "auth_code": auth_code,
-        "magic_link_url": magic_link_url,
-        "current_year": datetime.now(UTC).year,
-    }
-
-    try:
-        template = jinja_env.get_template("auth_email.html")
-        html_body = template.render(context)
-        text_body = jinja_env.get_template("auth_email.txt").render(context)
-        return subject, html_body, text_body
-    except Exception as e:
-        log.exception(f"Error rendering auth email templates: {e}")
-        return None
+    bodies = _render(
+        AUTH_TEMPLATE,
+        {
+            "subject": subject,
+            "auth_code": auth_code,
+            "magic_link_url": magic_link_url,
+            "minutes": AUTH_TOKEN_EXPIRY_MINUTES,
+        },
+    )
+    return (subject, *bodies) if bodies else None
 
 
 def send_auth_email(email_address: str, auth_code: str, magic_link_url: str) -> bool:
