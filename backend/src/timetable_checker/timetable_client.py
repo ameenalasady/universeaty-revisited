@@ -44,9 +44,11 @@ from .exceptions import (
     InvalidInputError,
     SeatsAlreadyOpenError,
     SectionNotFoundError,
+    TermFinishedError,
     TermNotFoundError,
 )
 from .request_storage import RequestStorage
+from .terms import is_term_finished
 from .timetable_fetcher import (
     SectionInfo,
     TermbundleData,
@@ -314,6 +316,18 @@ class McMasterTimetableClient:
         with self.termbundle_lock:
             return copy.deepcopy(self.termbundle)  # type: ignore[return-value]
 
+    def _require_watchable_term(self, term_id: str):
+        """Raises an error if the term is unknown or finished."""
+        term = next((t for t in self.get_terms() if t["id"] == term_id), None)
+        if term is None:
+            log.warning(
+                f"Watch request failed: Term ID '{term_id}' not found in cache."
+            )
+            raise TermNotFoundError(term_id)
+        if is_term_finished(term["name"]):
+            log.warning(f"Watch request failed: Term '{term['name']}' is finished.")
+            raise TermFinishedError(term["name"])
+
     def add_course_watch_request(
         self, email: str, term_id: str, course_code: str, section_key: str
     ) -> tuple[str, int]:
@@ -335,6 +349,7 @@ class McMasterTimetableClient:
         Raises:
             InvalidInputError: If email format is invalid.
             TermNotFoundError: If term_id is not found in cached terms.
+            TermFinishedError: If the term is over.
             DataNotReadyError: If course list for the term hasn't been loaded yet.
             CourseNotFoundError: If course_code is not found in the specified term's cached courses.
             ExternalApiError: If fetching live course details fails.
@@ -355,12 +370,7 @@ class McMasterTimetableClient:
             raise InvalidInputError(msg)
 
         # --- Validation using internal caches ---
-        with self.terms_lock:
-            if not any(term["id"] == term_id for term in self.terms):
-                log.warning(
-                    f"Watch request failed: Term ID '{term_id}' not found in cache."
-                )
-                raise TermNotFoundError(term_id)  # Raise specific exception
+        self._require_watchable_term(term_id)
 
         with self.courses_lock:
             term_courses = self.courses.get(term_id)
@@ -493,9 +503,7 @@ class McMasterTimetableClient:
             raise InvalidInputError("No section keys provided.")
 
         # --- Validation using internal caches ---
-        with self.terms_lock:
-            if not any(term["id"] == term_id for term in self.terms):
-                raise TermNotFoundError(term_id)
+        self._require_watchable_term(term_id)
 
         with self.courses_lock:
             term_courses = self.courses.get(term_id)
@@ -577,6 +585,7 @@ class McMasterTimetableClient:
         not retried until the next cycle, and only its own courses miss this one. After
         MAX_FAILED_GROUPS_IN_A_ROW failures the rest of the cycle is skipped.
 
+        - Leaves out finished terms. Their requests stay exactly as they are.
         - Marks requests as ERROR if their term is no longer in the system's cache.
         - Keeps requests PENDING if their course is missing from a successful fetch.
         - Marks requests as ERROR if their specific section is missing from a found course.
@@ -593,6 +602,19 @@ class McMasterTimetableClient:
                 "Failed to retrieve pending requests or tracked courses from storage during check."
             )
             return
+
+        finished_term_ids = {
+            term["id"] for term in self.get_terms() if is_term_finished(term["name"])
+        }
+        pending_count = len(pending_requests)
+        pending_requests = [
+            req for req in pending_requests if req["term_id"] not in finished_term_ids
+        ]
+        tracked_courses = [
+            tc for tc in tracked_courses if tc["term_id"] not in finished_term_ids
+        ]
+        if skipped := pending_count - len(pending_requests):
+            log.info(f"Skipped {skipped} watches because their term is finished.")
 
         if not pending_requests and not tracked_courses:
             log.info("No pending course watch requests or tracked courses found.")
