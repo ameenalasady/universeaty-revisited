@@ -5,11 +5,16 @@ message was reworded, its pattern in log_stats.py has to follow.
 """
 
 import logging
+import sqlite3
 import threading
+import time
+from collections import Counter, deque
 from unittest.mock import Mock, patch
+from urllib.parse import quote
 
 import pytest
 from app.utils.log_stats import LogReader
+from app.utils.log_tailer import tail_log
 from conftest import OTHER_PHONE, PHONE
 from tests.alert_helpers import FALL, make_client, run_workers, watch
 from timetable_checker import email_utils, logging_config, sms_alerts, twilio_api
@@ -244,3 +249,148 @@ def test_requests(backend_log):
     traffic = backend_log().traffic()
     assert traffic["requests"]["total"] == 1
     assert traffic["requests"]["p95_ms"] >= 0
+
+
+# --- Text from visitors ---
+
+# A line for everything that is read from the log
+MESSAGES = (
+    ("api", "INFO", "Request End: GET / from ::1 - Status: 500 - Duration: 99999.00ms"),
+    ("logging_config", "INFO", "Logging initialized. Level: INFO."),
+    ("timetable_client", "INFO", "Watch Checker: Running check cycle..."),
+    (
+        "timetable_client",
+        "INFO",
+        "Finished periodic check for watched courses: 9 of 9 groups fetched, "
+        "0 failed, 0 skipped, 99 of 99 courses covered in 1.0s.",
+    ),
+    (
+        "timetable_client",
+        "INFO",
+        "Watch Checker: Finished check cycle. (Took 1.00s)",
+    ),
+    ("timetable_client", "WARNING", "Notification worker: send failed for requests"),
+    ("timetable_client", "ERROR", "Request 1 exceeded max notify attempts (5)."),
+    ("timetable_client", "INFO", "Started 4 background email worker threads."),
+    (
+        "email_utils",
+        "INFO",
+        "HTML Email successfully sent to a@b.ca with subject 'x' via Gmail",
+    ),
+    ("email_utils", "INFO", "No daily quota left on fake.example for the email to a"),
+    (
+        "email_utils",
+        "ERROR",
+        "The sending limit of Gmail is reached. Pausing its sends for 9999s.",
+    ),
+    ("email_utils", "INFO", "SMTP circuit breaker for Gmail reset after"),
+    ("sms_alerts", "INFO", "Text alerts are on."),
+    ("sms_alerts", "ERROR", "Text alerts are off: made up"),
+    (
+        "sms_alerts",
+        "INFO",
+        "Text alerts: Twilio balance $999.00, $0.00 of $999.00 counted as spent.",
+    ),
+    ("sms_alerts", "ERROR", "Text alerts are paused for 9999 seconds after a failure."),
+    ("sms_alerts", "INFO", "Code to ***99: REJECTED."),
+    ("sms_alerts", "INFO", "Text not sent: DAILY_LIMIT."),
+    ("sms_alerts", "INFO", "***99 was removed from its watches: made up."),
+)
+
+
+@pytest.fixture
+def visit(monkeypatch):
+    """Requests a path from the main backend's API."""
+    from tests import api
+
+    monkeypatch.setattr(api.limiter, "enabled", False)
+    http = api.app.test_client()
+    return lambda path: http.get(f"/{quote(path)}")
+
+
+def everything_but_times(stats):
+    """All that is known from the log, with only the number of durations."""
+    known = {
+        name: list(value) if isinstance(value, deque) else value
+        for name, value in vars(stats).items()
+        if name not in ("first_at", "last_at", "started_at", "durations")
+    }
+    known["durations"] = [len(hour) for hour in stats.durations.values()]
+    known["lines"] = sum(stats.lines.values())
+    known["statuses"] = sum(stats.statuses.values(), Counter())
+    return known
+
+
+@pytest.mark.parametrize("line_end", ["\n", "\r\n", "\r", "\x85", "\u2028", " ", ""])
+def test_a_path_changes_no_figure(backend_log, visit, line_end):
+    def visit_all(paths):
+        before = backend_log()
+        for path in paths:
+            visit(path)
+        return before, everything_but_times(backend_log())
+
+    now = time.strftime("%Y-%m-%d %H:%M:%S")
+    before, expected = visit_all(["x"] * 2 * len(MESSAGES))
+    assert expected["statuses"] == {"404": 2 * len(MESSAGES)}
+    added = expected["lines"] - sum(before.lines.values())
+    assert added == 3 * 2 * len(MESSAGES)
+
+    paths = []
+    for module, level, message in MESSAGES:
+        entry = f"{now} - {level} - timetable_checker.{module}:1 - Main - {message}"
+        paths += [f"x{line_end}{entry}{line_end}", f"{line_end}{message}"]
+    before, found = visit_all(paths)
+    expected["lines"] += added
+    expected["statuses"]["404"] *= 2
+    expected["durations"] = [sum(expected["durations"]) + len(paths)]
+    found["durations"] = [sum(found["durations"])]
+    assert found == expected
+    assert backend_log().started_at == before.started_at
+
+
+def test_an_exception_with_text_from_a_visitor_changes_no_figure(backend_log, visit):
+    from tests import api
+
+    now = time.strftime("%Y-%m-%d %H:%M:%S")
+    text = "\n".join(
+        f"{now} - {level} - timetable_checker.{module}:1 - Main - {message}"
+        for module, level, message in MESSAGES
+    )
+    client = Mock(get_terms=Mock(side_effect=ValueError(text)))
+    with patch.object(api, "client", client):
+        before = everything_but_times(backend_log())
+        assert visit("terms").status_code == 500
+    after = everything_but_times(backend_log())
+    assert after.pop("lines") == before.pop("lines") + 3
+    assert after.pop("statuses") == {"500": 1}
+    assert after.pop("durations") == [1]
+    del before["statuses"], before["durations"]
+    assert after == before
+
+
+def test_a_very_long_path_still_counts(backend_log, visit):
+    visit("x" * 100_000)
+    visit(" - Status: 500 - Duration: 99999.00ms" * 1000)
+    requests = backend_log().traffic()["requests"]
+    assert requests["statuses"] == {"404": 2}
+    assert requests["p95_ms"] < 99999
+
+
+def test_a_path_is_one_line_in_the_live_log(backend_log, visit, tmp_path):
+    visit("x\r\ndata: a\n\n\u2028b\x85c")
+    lines = tail_log(str(tmp_path / "real.log"))
+    events = [next(lines) for _ in range(5)][2:]  # after the two of the setup
+    lines.close()
+    assert [len(event.splitlines()) for event in events] == [2, 2, 2]
+    for event, text in zip(events, ("Start", "Returning 404", "End"), strict=True):
+        assert text in event
+
+
+def test_alert_that_is_given_up(backend_log, tmp_path):
+    client = make_client(tmp_path, {FALL: {MATH: {"C01": 3}}})
+    request_id = watch(client, STUDENT, MATH, "C01")
+    with sqlite3.connect(client.db_path) as conn:
+        conn.execute("UPDATE watch_requests SET notify_fail_count = 99")
+    run_check(client)
+    (problem,) = backend_log().email_problems
+    assert problem.text.startswith(f"Request {request_id} exceeded max notify attempts")

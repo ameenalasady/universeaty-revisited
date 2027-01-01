@@ -36,6 +36,7 @@ LINE_RE = re.compile(
     r"(?P<level>[A-Z]+) - (?:[\w.]*\.)?(?P<module>\w+):\d+ - .+? - (?P<message>.*)"
 )
 
+API_MODULES = ("api", "__main__")  # the second one when it is started by dev.py
 REQUEST_RE = re.compile(r"Request End: .* - Status: (\d{3}) - Duration: (-?[\d.]+)ms$")
 
 CHECK_START = "Watch Checker: Running check cycle..."
@@ -175,7 +176,7 @@ class LogStats:
         self.last_at = at
         self.lines[hour_start] += 1
 
-        if message.startswith("Request "):
+        if module in API_MODULES:
             if request := REQUEST_RE.match(message):
                 self.statuses[hour_start][request[1]] += 1
                 self.durations[hour_start].append(float(request[2]))
