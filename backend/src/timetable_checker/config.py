@@ -141,7 +141,10 @@ DEFAULT_UPDATE_INTERVAL_SECONDS = int(
 )  # Default 1 hour
 FETCH_DETAILS_TIMEOUT_SECONDS = int(
     os.environ.get("FETCH_DETAILS_TIMEOUT_SECONDS", 10)
-)  # Timeout for fetching batch course details
+)  # Timeout for fetching one group of courses
+# How many courses the seat check asks MyTimetable for in one request. The response
+# time grows with the number of courses: about 3 s for 40, but 17 s for 200.
+FETCH_DETAILS_GROUP_SIZE = max(1, int(os.environ.get("FETCH_DETAILS_GROUP_SIZE", 40)))
 
 # --- Email Notification Safety Settings ---
 # Number of background workers that send notification emails concurrently.

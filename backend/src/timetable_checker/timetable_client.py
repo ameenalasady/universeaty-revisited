@@ -6,6 +6,7 @@ import copy
 import json
 import logging
 import queue
+import random
 import re
 import threading
 import time
@@ -25,6 +26,7 @@ from .config import (
     DEFAULT_CHECK_INTERVAL_SECONDS,
     DEFAULT_UPDATE_INTERVAL_SECONDS,
     EMAIL_WORKER_THREADS,
+    FETCH_DETAILS_GROUP_SIZE,
     FETCH_DETAILS_TIMEOUT_SECONDS,
     NOTIFY_BACKOFF_BASE_SECONDS,
     NOTIFY_BACKOFF_MAX_SECONDS,
@@ -54,6 +56,9 @@ from .timetable_fetcher import (
 
 log = logging.getLogger(__name__)
 
+# The seat check gives up for the rest of the cycle after this many failed fetches in a row
+MAX_FAILED_GROUPS_IN_A_ROW = 3
+
 
 def _format_timeblocks_for_email(timeblocks: list[dict[str, Any]] | None) -> str | None:
     """Format timeblocks into a human-readable schedule string for email."""
@@ -81,25 +86,26 @@ class _AlertBatch:
     Collects the openings found in one check cycle and hands them over as one alert per
     email address.
 
-    Terms are fetched one after another, so an address's alert is handed over as soon as
-    no later term in the cycle has a watch for it, rather than at the end of the cycle.
+    Groups of courses are fetched one after another, so an address's alert is handed over
+    as soon as no later group in the cycle has a watch for it, rather than at the end of
+    the cycle.
     """
 
     def __init__(
         self,
-        requests_by_term: list[list[dict[str, Any]]],
+        requests_by_group: list[list[dict[str, Any]]],
         queue_alert: Callable[[str, list[dict[str, Any]]], set[int]],
     ):
         """
         Args:
-            requests_by_term: The pending requests of each term, in the order the terms
-                              will be checked.
+            requests_by_group: The pending requests of each group, in the order the
+                               groups will be checked.
             queue_alert: Queues one alert and returns the request IDs it took care of.
         """
-        self._last_term_index = {
+        self._last_group_index = {
             request["email"]: index
-            for index, requests_in_term in enumerate(requests_by_term)
-            for request in requests_in_term
+            for index, requests_in_group in enumerate(requests_by_group)
+            for request in requests_in_group
         }
         self._queue_alert = queue_alert
         self._openings: dict[str, list[dict[str, Any]]] = defaultdict(list)
@@ -108,10 +114,10 @@ class _AlertBatch:
     def add(self, email: str, opening: dict[str, Any]):
         self._openings[email].append(opening)
 
-    def send_ready(self, next_term_index: int):
-        """Hands over the alerts that the remaining terms can't add anything to."""
+    def send_ready(self, next_group_index: int):
+        """Hands over the alerts that the remaining groups can't add anything to."""
         for email in list(self._openings):
-            if self._last_term_index[email] < next_term_index:
+            if self._last_group_index[email] < next_group_index:
                 self._send(email)
 
     def close(self):
@@ -190,6 +196,7 @@ class McMasterTimetableClient:
         self.consecutive_empty_cycles = (
             0  # counts consecutive cycles where no useful data was returned
         )
+        self._check_cycle_count = 0  # decides which term a check cycle starts with
         self._last_cleanup_time = time.time()  # Track last snapshot cleanup time
 
         self._initialize()
@@ -564,12 +571,17 @@ class McMasterTimetableClient:
         """
         Checks all pending watch requests using the data fetcher and updates storage.
         Called by the background check loop.
+
+        Each term's courses are fetched in groups, one request at a time, and each
+        group's result is processed before the next one is fetched. A failed group is
+        not retried until the next cycle, and only its own courses miss this one. After
+        MAX_FAILED_GROUPS_IN_A_ROW failures the rest of the cycle is skipped.
+
         - Marks requests as ERROR if their term is no longer in the system's cache.
-        - Keeps requests PENDING if their course is missing from a successful term data fetch.
+        - Keeps requests PENDING if their course is missing from a successful fetch.
         - Marks requests as ERROR if their specific section is missing from a found course.
         - Marks requests as ERROR if the email recipient is permanently invalid.
-        - Leaves requests PENDING on temporary API/fetch errors for the term.
-        Uses an external timeout for fetching course details to prevent stalls.
+        - Leaves requests PENDING if their group failed or was skipped.
         """
         log.info("Starting periodic check for watched courses...")
         pending_requests = []
@@ -618,10 +630,43 @@ class McMasterTimetableClient:
         }
         data_found_in_cycle = False
 
-        alerts = _AlertBatch(
-            [requests_by_term.get(term_id, []) for term_id in courses_to_fetch_by_term],
-            self._queue_alert,
-        )
+        # --- Split the courses into groups, one request each ---
+        # A different term goes first each cycle, and the groups are put together anew, so
+        # that stopping early or one slow course doesn't always affect the same watches.
+        term_ids = list(courses_to_fetch_by_term)
+        first = self._check_cycle_count % len(term_ids)
+        self._check_cycle_count += 1
+        groups: list[tuple[str, list[str]]] = []
+        for term_id in term_ids[first:] + term_ids[:first]:
+            # CHECK 1: Term validity
+            if term_id not in current_cached_terms_map:
+                log.warning(
+                    f"Term ID '{term_id}' no longer found. Marking requests as error."
+                )
+                for req in requests_by_term.get(term_id, []):
+                    if isinstance(req.get("id"), int):
+                        error_ids.append(req["id"])
+                continue
+
+            course_codes = list(courses_to_fetch_by_term[term_id])
+            random.shuffle(course_codes)
+            groups += [
+                (term_id, course_codes[i : i + FETCH_DETAILS_GROUP_SIZE])
+                for i in range(0, len(course_codes), FETCH_DETAILS_GROUP_SIZE)
+            ]
+
+        requests_by_group = [
+            [
+                req
+                for req in requests_by_term.get(term_id, [])
+                if req["course_code"] in course_codes
+            ]
+            for term_id, course_codes in groups
+        ]
+        fetch_start_time = time.monotonic()
+        fetched_groups = failed_groups = failed_in_a_row = covered_courses = 0
+
+        alerts = _AlertBatch(requests_by_group, self._queue_alert)
         # closing() queues the remaining alerts even if something below raises
         with (
             contextlib.closing(alerts),
@@ -629,43 +674,29 @@ class McMasterTimetableClient:
                 max_workers=1, thread_name_prefix="DetailFetcher"
             ) as executor,
         ):
-            for term_index, (term_id, course_codes_set) in enumerate(
-                courses_to_fetch_by_term.items()
-            ):
-                # Don't make finished alerts wait for this term's fetch
-                alerts.send_ready(term_index)
-                term_requests = requests_by_term.get(term_id, [])
-
-                # CHECK 1: Term validity
-                if term_id not in current_cached_terms_map:
+            for group_index, (term_id, course_codes) in enumerate(groups):
+                if failed_in_a_row >= MAX_FAILED_GROUPS_IN_A_ROW:
                     log.warning(
-                        f"Term ID '{term_id}' no longer found. Marking requests as error."
+                        f"{failed_in_a_row} groups failed in a row. "
+                        "Leaving the rest for the next check."
                     )
-                    for req in term_requests:
-                        if isinstance(req.get("id"), int):
-                            error_ids.append(req["id"])
-                    continue
+                    break
 
-                unique_course_codes = sorted(list(course_codes_set))
-                if not unique_course_codes:
-                    continue
+                # Don't make finished alerts wait for this group's fetch
+                alerts.send_ready(group_index)
 
-                log.info(
-                    f"Checking details for Term={term_id} ({len(unique_course_codes)} courses)..."
-                )
-
-                term_course_details: dict[str, dict[str, list[SectionInfo]]] = {}
+                group_details: dict[str, dict[str, list[SectionInfo]]] = {}
                 fetch_successful = False
 
                 future = executor.submit(
                     self.fetcher.fetch_course_details,
                     term_id,
-                    unique_course_codes,
+                    course_codes,
                     timeout=FETCH_DETAILS_TIMEOUT_SECONDS,
                 )
 
                 try:
-                    term_course_details = future.result()
+                    group_details = future.result()
 
                     # Check if data is useful
                     def _has_useful_data(details):
@@ -676,12 +707,13 @@ class McMasterTimetableClient:
                                 return True
                         return False
 
-                    if _has_useful_data(term_course_details):
+                    if _has_useful_data(group_details):
                         fetch_successful = True
                         data_found_in_cycle = True
                     else:
                         log.warning(
-                            f"No usable course detail data found for term {term_id}."
+                            f"No usable course detail data found for a group of "
+                            f"{len(course_codes)} courses in term {term_id}."
                         )
                         fetch_successful = False
 
@@ -690,7 +722,13 @@ class McMasterTimetableClient:
                     fetch_successful = False
 
                 if not fetch_successful:
+                    failed_groups += 1
+                    failed_in_a_row += 1
                     continue
+
+                fetched_groups += 1
+                failed_in_a_row = 0
+                covered_courses += sum(1 for c in group_details.values() if c)
 
                 # --- Record seat snapshots for all sections of watched courses ---
                 try:
@@ -698,7 +736,7 @@ class McMasterTimetableClient:
                     for (
                         course_code_snap,
                         course_sections_snap,
-                    ) in term_course_details.items():
+                    ) in group_details.items():
                         if not course_sections_snap:
                             continue
                         for (
@@ -729,8 +767,8 @@ class McMasterTimetableClient:
                 except Exception:
                     log.exception(f"Error recording seat snapshots for term {term_id}")
 
-                # Process requests for this term
-                for req in term_requests:
+                # Process requests for this group
+                for req in requests_by_group[group_index]:
                     req_id = req.get("id")
                     if not isinstance(req_id, int):
                         continue
@@ -742,13 +780,13 @@ class McMasterTimetableClient:
 
                     # CHECK 2: Course in details?
                     if (
-                        course_code not in term_course_details
-                        or not term_course_details[course_code]
+                        course_code not in group_details
+                        or not group_details[course_code]
                     ):
                         continue
 
                     # CHECK 3: Section exists?
-                    course_sections = term_course_details[course_code]
+                    course_sections = group_details[course_code]
                     section_exists = False
                     current_open_seats = -1
                     matched_section: SectionInfo | None = None
@@ -840,6 +878,8 @@ class McMasterTimetableClient:
                         except Exception:
                             log.exception(f"Error preparing alert for ID {req_id}")
 
+        fetch_duration = time.monotonic() - fetch_start_time
+
         # --- Zombie Detection ---
         if pending_requests and not data_found_in_cycle:
             self.consecutive_empty_cycles += 1
@@ -880,7 +920,13 @@ class McMasterTimetableClient:
         except Exception:
             log.exception("Error during periodic snapshot cleanup.")
 
-        log.info("Finished periodic check for watched courses.")
+        log.info(
+            f"Finished periodic check for watched courses: "
+            f"{fetched_groups} of {len(groups)} groups fetched, {failed_groups} failed, "
+            f"{len(groups) - fetched_groups - failed_groups} skipped, "
+            f"{covered_courses} of {sum(len(codes) for _, codes in groups)} courses "
+            f"covered in {fetch_duration:.1f}s."
+        )
 
     def _queue_alert(self, email: str, openings: list[dict[str, Any]]) -> set[int]:
         """
