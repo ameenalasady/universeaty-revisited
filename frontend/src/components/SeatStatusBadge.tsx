@@ -28,7 +28,7 @@ const SeatStatusBadge: React.FC<SeatStatusBadgeProps> = ({ openSeats, totalSeats
       )}
     >
       {hasOpenSeats ? "OPEN" : "FULL"}
-      <span className="ml-1.5 font-medium opacity-80">
+      <span className="ml-0.5 font-medium opacity-80">
         {openSeats}/{totalSeats}
       </span>
     </Badge>

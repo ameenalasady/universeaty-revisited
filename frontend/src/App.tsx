@@ -63,19 +63,19 @@ function App() {
               <div className="space-y-6">
                 <Card className="border-border/50 bg-card/40 shadow-sm backdrop-blur-sm">
                   <CardHeader>
-                    <div className="flex items-center gap-2.5">
-                      <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-primary/10 text-primary ring-1 ring-primary/20">
-                        <GraduationCap className="h-4 w-4" />
+                    <div className="flex items-center gap-3">
+                      <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary ring-1 ring-primary/20">
+                        <GraduationCap className="size-5" />
                       </span>
                       <div className="flex flex-col gap-1">
-                        <CardTitle className="text-lg">Course Selection</CardTitle>
+                        <CardTitle className="text-lg leading-tight">Course Selection</CardTitle>
                         <CardDescription>
                           Choose a term, then pick the course you're interested in.
                         </CardDescription>
                       </div>
                     </div>
                   </CardHeader>
-                  <CardContent className="grid grid-cols-1 gap-4 sm:grid-cols-2 sm:gap-5">
+                  <CardContent className="grid grid-cols-1 gap-4 sm:grid-cols-2 sm:gap-6">
                     <TermSelector />
                     <CourseSelector />
                   </CardContent>

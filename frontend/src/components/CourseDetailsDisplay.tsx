@@ -96,6 +96,10 @@ export const CourseDetailsDisplay: React.FC = () => {
     return courseDetails.offering as CourseOffering | undefined;
   }, [courseDetails]);
 
+  const academicGroupName = offering?.academic_group
+    ? termbundle?.academic_groups?.[offering.academic_group]
+    : undefined;
+
   const courseDetailEntries = useMemo(() => {
     if (!courseDetails) return [] as [string, CourseDetailsSection[]][];
     return Object.entries(courseDetails).filter(([key]) => key !== "offering") as [
@@ -205,8 +209,8 @@ export const CourseDetailsDisplay: React.FC = () => {
     return (
       <Card className="border-destructive/30 bg-card/40 backdrop-blur-sm">
         <CardHeader className="flex flex-row items-start gap-3">
-          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-destructive/10">
-            <Info className="h-5 w-5 text-destructive" />
+          <div className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-destructive/10">
+            <Info className="size-5 text-destructive" />
           </div>
           <div className="space-y-1">
             <CardTitle className="text-destructive">Error Loading Details</CardTitle>
@@ -231,8 +235,8 @@ export const CourseDetailsDisplay: React.FC = () => {
     return (
       <Card className="border-border/50 bg-card/40 backdrop-blur-sm">
         <CardHeader className="flex flex-row items-start gap-3">
-          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-muted/40">
-            <Info className="h-5 w-5 text-muted-foreground" />
+          <div className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-muted/40">
+            <Info className="size-5 text-muted-foreground" />
           </div>
           <div className="space-y-1">
             <CardTitle>No Sections Found</CardTitle>
@@ -255,40 +259,42 @@ export const CourseDetailsDisplay: React.FC = () => {
       {/* Donation Banner */}
       {showDonationBanner && <DonationBanner onDismiss={dismissDonationBanner} />}
 
-      <Card className="flex flex-col gap-0 overflow-hidden border-border/50 bg-card/40 py-0 shadow-sm backdrop-blur-sm">
-        <CardHeader className="px-4 pt-6 pb-5 sm:px-6 border-b border-border/40">
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-            <CardTitle className="text-2xl font-bold tracking-tight sm:text-3xl">
-              {offering?.title || selectedCourse}
-            </CardTitle>
-            {offering?.title && (
-              <Badge
-                variant="secondary"
-                className="rounded-md px-2.5 py-1 font-mono text-xs font-semibold tracking-wide"
-              >
-                {selectedCourse}
-              </Badge>
-            )}
-          </div>
-          {offering?.academic_group && termbundle?.academic_groups?.[offering.academic_group] && (
-            <p className="mt-1.5 flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
-              <BookMarked className="h-3.5 w-3.5" />
-              {termbundle.academic_groups[offering.academic_group]}
-            </p>
+      <Card className="flex flex-col gap-0 overflow-hidden border-border/50 bg-card/40 py-0 shadow-sm backdrop-blur-sm sm:gap-0 sm:py-0">
+        <CardHeader className="gap-3 border-b border-border/40 pt-5 sm:pt-6">
+          <CardTitle className="text-xl leading-tight font-bold tracking-tight sm:text-2xl">
+            {offering?.title || selectedCourse}
+          </CardTitle>
+          {(offering?.title || academicGroupName) && (
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+              {offering?.title && (
+                <Badge
+                  variant="secondary"
+                  className="px-2.5 py-1 font-mono font-semibold tracking-wide"
+                >
+                  {selectedCourse}
+                </Badge>
+              )}
+              {academicGroupName && (
+                <p className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+                  <BookMarked className="size-3.5" />
+                  {academicGroupName}
+                </p>
+              )}
+            </div>
           )}
           {offering?.description && (
             <Button
               variant="ghost"
               size="sm"
-              className="-ml-2 mt-2 h-8 gap-1.5 px-2 text-xs font-medium text-muted-foreground hover:text-foreground sm:hidden"
+              className="-my-2 -ml-2.5 h-11 justify-self-start text-xs text-muted-foreground hover:text-foreground sm:hidden"
               onClick={() => setIsDescriptionExpanded((v) => !v)}
               aria-expanded={isDescriptionExpanded}
             >
-              <Info className="h-3.5 w-3.5" />
+              <Info className="size-3.5" />
               Course description
               <ChevronDown
                 className={cn(
-                  "h-3.5 w-3.5 transition-transform duration-200",
+                  "size-3.5 transition-transform duration-200",
                   isDescriptionExpanded && "rotate-180"
                 )}
               />
@@ -296,7 +302,7 @@ export const CourseDetailsDisplay: React.FC = () => {
           )}
           <CardDescription
             className={cn(
-              "mt-2 max-w-3xl text-sm leading-relaxed sm:text-[15px]",
+              "max-w-3xl leading-relaxed text-pretty",
               offering?.description && !isDescriptionExpanded && "hidden sm:block"
             )}
           >
@@ -311,23 +317,26 @@ export const CourseDetailsDisplay: React.FC = () => {
             )}
           </CardDescription>
           {offering && (offering.credits > 0 || offering.instructor) && (
-            <div className="mt-3 flex flex-wrap gap-2">
+            <div className="flex flex-wrap gap-2">
               {offering.credits > 0 && (
-                <Badge variant="outline" className="gap-1.5 rounded-md px-2.5 py-1 text-xs">
-                  <Coins className="h-3 w-3 text-muted-foreground" />
+                <Badge variant="outline" className="gap-1.5 px-2.5 py-1">
+                  <Coins className="text-muted-foreground" />
                   {offering.credits} credits
                 </Badge>
               )}
               {offering.instructor && (
-                <Badge variant="outline" className="gap-1.5 rounded-md px-2.5 py-1 text-xs">
-                  <User className="h-3 w-3 text-muted-foreground" />
+                <Badge
+                  variant="outline"
+                  className="max-w-full shrink gap-1.5 px-2.5 py-1 whitespace-normal"
+                >
+                  <User className="text-muted-foreground" />
                   {offering.instructor}
                 </Badge>
               )}
             </div>
           )}
         </CardHeader>
-        <CardContent className="space-y-6 px-4 py-6 sm:px-6">
+        <CardContent className="space-y-5 py-5 sm:space-y-6 sm:py-6">
           {/* Course Stats Panel */}
           <CourseStatsPanel
             termId={selectedTerm}
@@ -337,10 +346,10 @@ export const CourseDetailsDisplay: React.FC = () => {
 
           {/* Batch Watch Button */}
           {closedSections.length > 0 && (
-            <div className="flex flex-col items-center justify-between gap-4 rounded-xl border border-border/50 bg-muted/20 p-4 sm:flex-row sm:p-5">
-              <div className="text-center sm:text-left">
+            <div className="flex flex-col justify-between gap-4 rounded-xl border border-border/50 bg-muted/20 p-4 sm:flex-row sm:items-center sm:p-5">
+              <div>
                 <p className="text-base font-bold leading-tight">Watch All Sections</p>
-                <p className="mt-1 text-sm text-muted-foreground">
+                <p className="mt-1 text-sm text-pretty text-muted-foreground">
                   There {closedSections.length === 1 ? "is" : "are"}{" "}
                   <span className="font-semibold text-foreground">{closedSections.length}</span>{" "}
                   closed {closedSections.length === 1 ? "section" : "sections"} for this course.
@@ -349,27 +358,27 @@ export const CourseDetailsDisplay: React.FC = () => {
               <Button
                 variant="secondary"
                 size="lg"
-                className="h-11 w-full shrink-0 border border-border/50 px-6 font-semibold shadow-sm hover:bg-secondary/80 sm:w-auto"
+                className="h-11 w-full rounded-lg border border-border/50 font-semibold shadow-sm sm:h-10 sm:w-auto"
                 onClick={() => {
                   setIsBatchMode(true);
                   setIsWatchDialogOpen(true);
                 }}
               >
-                <Eye className="mr-2 h-4 w-4" />
+                <Eye />
                 Watch All ({closedSections.length})
               </Button>
             </div>
           )}
 
           {/* History Range Selector */}
-          <div className="flex items-center justify-between gap-3 border-t border-border/40 pt-5">
+          <div className="flex items-center justify-between gap-3 border-t border-border/40 pt-5 sm:pt-6">
             <span className="flex items-center gap-2 text-xs font-medium text-muted-foreground">
-              <History className="h-3.5 w-3.5" />
+              <History className="size-3.5" />
               Seat history range
             </span>
             <Select value={String(historyHours)} onValueChange={(v) => setHistoryHours(Number(v))}>
               <SelectTrigger
-                className="h-9 w-[130px] rounded-lg border-border/50 bg-muted/20 text-xs"
+                className="w-[140px] rounded-lg border-border/50 bg-muted/20 max-sm:!h-11"
                 aria-label="Seat history range"
               >
                 <SelectValue />
@@ -383,15 +392,14 @@ export const CourseDetailsDisplay: React.FC = () => {
           </div>
 
           {/* Map entries and render SectionBlock */}
-          <div className="space-y-10">
-            {courseDetailEntries.map(([blockType, sections], index) => (
+          <div className="space-y-6 sm:space-y-8">
+            {courseDetailEntries.map(([blockType, sections]) => (
               <SectionBlock
                 key={blockType}
                 blockType={blockType}
                 sections={sections}
                 onWatchClick={handleWatchClick}
                 isWatchMutationPending={addWatchMutation.isPending}
-                isLastBlock={index === courseDetailEntries.length - 1}
                 termId={selectedTerm ?? undefined}
                 courseCode={selectedCourse ?? undefined}
                 hours={historyHours}
@@ -399,9 +407,9 @@ export const CourseDetailsDisplay: React.FC = () => {
             ))}
           </div>
         </CardContent>
-        <CardFooter className="m-0 w-full border-t border-border/40 bg-muted/20 px-4 py-4 text-xs text-muted-foreground sm:px-6 sm:text-sm">
+        <CardFooter className="border-t border-border/40 bg-muted/20 py-4 text-xs text-muted-foreground sm:text-sm">
           <div className="flex gap-3">
-            <Info className="h-4 w-4 shrink-0 opacity-60 sm:mt-0.5" />
+            <Info className="mt-0.5 size-4 shrink-0 opacity-60" />
             <p className="leading-relaxed">
               Seat availability is updated periodically. Notifications are sent when a watched seat
               becomes available. We track historical trends to help you decide which sections to

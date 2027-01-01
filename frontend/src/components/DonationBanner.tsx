@@ -12,39 +12,35 @@ interface DonationBannerProps {
  */
 const DonationBanner: React.FC<DonationBannerProps> = ({ onDismiss }) => {
   return (
-    <div className="relative flex flex-col items-center justify-between gap-5 overflow-hidden rounded-xl border border-primary/20 bg-primary/5 p-4 pr-10 animate-in fade-in slide-in-from-top-4 duration-500 sm:p-5 sm:pr-12 lg:flex-row lg:pr-12">
-      <div className="absolute top-2 right-2">
-        <Button
-          variant="ghost"
-          size="icon"
-          className="h-9 w-9 rounded-full text-muted-foreground hover:bg-primary/10"
-          onClick={onDismiss}
-          aria-label="Dismiss support banner"
-        >
-          <X className="h-4 w-4" />
-        </Button>
-      </div>
-      <div className="z-10 flex w-full flex-col items-center gap-4 text-center sm:flex-row sm:text-left">
-        <div className="flex shrink-0 rounded-full bg-primary/10 p-3 text-primary">
-          <Heart className="h-6 w-6" />
+    <div className="relative flex flex-col gap-4 rounded-xl border border-primary/20 bg-primary/5 p-4 animate-in fade-in slide-in-from-top-4 duration-500 sm:p-5 lg:flex-row lg:items-center lg:gap-6 lg:pr-16">
+      <Button
+        variant="ghost"
+        size="icon"
+        className="absolute top-1 right-1 size-11 rounded-full text-muted-foreground hover:bg-primary/10 sm:top-3 sm:right-3 sm:size-9 lg:top-1/2 lg:-translate-y-1/2"
+        onClick={onDismiss}
+        aria-label="Dismiss support banner"
+      >
+        <X />
+      </Button>
+      <div className="flex flex-1 items-start gap-3 sm:gap-4 lg:items-center">
+        <div className="flex size-9 shrink-0 items-center justify-center rounded-full bg-primary/10 text-primary sm:size-11">
+          <Heart className="size-5" />
         </div>
-        <div className="flex-1 sm:pr-6">
-          <p className="mb-1 text-base font-bold leading-tight text-foreground">
+        <div>
+          <p className="flex min-h-9 items-center pr-10 text-base leading-tight font-bold text-foreground sm:min-h-0">
             Support Universeaty
           </p>
-          <p className="text-sm leading-relaxed text-muted-foreground">
+          <p className="text-sm leading-relaxed text-muted-foreground sm:mt-1 sm:pr-10 lg:pr-0">
             This project is run out-of-pocket and has processed over 20,000 watch requests. If it
             helped you get a seat, please consider supporting the development.
           </p>
         </div>
       </div>
       <Button
-        variant="default"
-        size="lg"
-        className="z-10 h-11 w-full shrink-0 font-semibold whitespace-nowrap shadow-md lg:h-10 lg:w-auto"
+        className="h-11 w-full rounded-lg font-semibold shadow-md sm:h-10 sm:w-auto sm:self-start sm:max-lg:ml-15 lg:self-center"
         onClick={() => window.open("https://ko-fi.com/ameenalasady", "_blank")}
       >
-        <Heart className="mr-2 h-4 w-4" />
+        <Heart />
         Support on Ko-fi
       </Button>
     </div>

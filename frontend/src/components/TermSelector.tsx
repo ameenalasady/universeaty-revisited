@@ -54,7 +54,7 @@ export const TermSelector: React.FC = () => {
           <CalendarDays className="h-3.5 w-3.5" />
           Term
         </Label>
-        <div className="h-11 w-full flex items-center justify-center border border-destructive/50 rounded-lg text-destructive text-sm px-3">
+        <div className="flex min-h-11 w-full items-center rounded-lg border border-destructive/50 px-3 py-2 text-sm text-destructive">
           Error: {error?.message || "Failed to load terms"}
         </div>
       </div>
@@ -71,7 +71,7 @@ export const TermSelector: React.FC = () => {
         <Select disabled name="term-select">
           <SelectTrigger
             id="term-select"
-            className="w-full !h-11 rounded-lg px-3.5"
+            className="w-full !h-11 rounded-lg"
             aria-label="No Terms Available"
           >
             <SelectValue placeholder="No terms available" />
@@ -95,7 +95,7 @@ export const TermSelector: React.FC = () => {
       >
         <SelectTrigger
           id="term-select"
-          className="w-full !h-11 rounded-lg px-3.5"
+          className="w-full !h-11 rounded-lg"
           aria-label="Select Term"
         >
           <SelectValue placeholder="Select a term..." />
