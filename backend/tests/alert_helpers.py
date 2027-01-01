@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 from timetable_checker import timetable_client
 from timetable_checker.exceptions import EmailRecipientInvalidError
+from timetable_checker.request_storage import RequestStorage
 
 FALL, WINTER = "3202630", "3202710"
 TERMS = [{"id": FALL, "name": "Fall 2026"}, {"id": WINTER, "name": "Winter 2027"}]
@@ -71,7 +72,35 @@ def make_client(tmp_path, seats):
     return client
 
 
+def old_phone_watch(db_path, phone, course, section, term=FALL, status="pending_text"):
+    """
+    Adds a watch with only a phone number, as an earlier version saved it. The API and
+    the storage don't make these any more.
+    """
+    conn = sqlite3.connect(db_path)
+    with conn:
+        request_id = conn.execute(
+            "INSERT INTO watch_requests (email, phone, phone_agreed_at, term_id, "
+            "course_code, section_key, section_display, status) "
+            "VALUES (?, ?, '2026-12-01T00:00:00+00:00', ?, ?, ?, ?, ?)",
+            (
+                RequestStorage.phone_person(phone),
+                phone if status == "pending_text" else None,
+                term,
+                course,
+                f"{course}-{section}",
+                f"LEC {section}",
+                status,
+            ),
+        ).lastrowid
+    conn.close()
+    return request_id
+
+
 def watch(client, email, course, section, term=FALL, phone=None):
+    """Without an email address it is one from an earlier version."""
+    if not email:
+        return old_phone_watch(client.db_path, phone, course, section, term)
     _, request_id = client.storage.add_or_update_request(
         email, term, course, f"{course}-{section}", f"LEC {section}", phone
     )

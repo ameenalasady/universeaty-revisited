@@ -1,12 +1,11 @@
 # src/timetable_checker/sms_alerts.py
 """
-Optional text messages about open seats, paid from a fixed amount of Twilio credit. The
-same credit pays for the codes that people sign in to the Manage page with.
+Optional text messages about open seats, paid from a fixed amount of Twilio credit.
 
-If a watch also has an email address, its text is an extra. It is queued only after the
-email was accepted and the watch was marked as notified: until then the alert may be
-tried again, and each try would be another text to pay for. If a watch has only a number,
-the text is the alert, and the watch stays pending until the text can be sent.
+A text is an extra to an email. It is queued only after the email was accepted and the
+watch was marked as notified: until then the alert may be tried again, and each try would
+be another text to pay for. Some older watches have only a number (see RequestStorage).
+For those the text is the alert, and they stay pending until it can be sent.
 
 Texts have their own thread, so a slow or failing one can't hold up an email. Nothing is
 ever sent twice.
@@ -15,7 +14,6 @@ ever sent twice.
 import logging
 import queue
 import re
-import secrets
 import sqlite3
 import threading
 import time
@@ -23,12 +21,11 @@ import unicodedata
 from typing import Any
 
 from . import twilio_api
-from .config import AUTH_TOKEN_EXPIRY_MINUTES
 from .phone_numbers import mask_number
 from .request_storage import RequestStorage
 from .sms_settings import MICROS, SmsSettings, load_sms_settings
-from .sms_storage import ALERT, CODE, Balance, Refusal, SmsStorage
-from .twilio_api import Outcome, SendResult
+from .sms_storage import Balance, Refusal, SmsStorage
+from .twilio_api import Outcome
 
 log = logging.getLogger(__name__)
 
@@ -46,9 +43,6 @@ NO_ANSWER_PAUSE_SECONDS = 60
 
 # Seats are usually gone by then
 MAX_QUEUE_SECONDS = 10 * 60
-
-# So that the answer to a request for a code can't be slowed down by sending it
-CODE_DELAY_SECONDS = 0.5
 
 # A number is removed after this many texts in a row that didn't arrive
 MAX_FAILURES = 2
@@ -88,13 +82,6 @@ def build_alert_text(openings: list[dict[str, Any]]) -> str:
     name, seats = names[0]
     too_long = len(message) - MAX_TEXT_LENGTH
     return text([name[:-too_long].rstrip() + seats])
-
-
-def build_code_text(code: str) -> str:
-    return (
-        f"Universeaty: {code} is your code to manage your watches. It works for "
-        f"{AUTH_TOKEN_EXPIRY_MINUTES} minutes. If you didn't ask for it, ignore this text."
-    )
 
 
 class SmsAlerts:
@@ -175,7 +162,7 @@ class SmsAlerts:
 
     # --- Whether texts can be sent ---
 
-    def refusal(self, phone: str | None = None, kind: str = ALERT) -> Refusal | None:
+    def refusal(self, phone: str | None = None) -> Refusal | None:
         """Why no text can be sent now, to this number or, without one, to anybody."""
         if not self._settings:
             return Refusal.OFF
@@ -187,15 +174,11 @@ class SmsAlerts:
             or now - balance.read_at > BALANCE_MAX_AGE_SECONDS
         ):
             return Refusal.PAUSED
-        return self._storage.refusal(phone, self._settings, balance, kind)
-
-    def can_send_codes(self) -> bool:
-        """Whether people can sign in by phone now. The same for every number."""
-        return self.refusal(kind=CODE) is None
+        return self._storage.refusal(phone, self._settings, balance)
 
     @property
     def watch_limit(self) -> int:
-        """How many pending watches can have the same number."""
+        """How many pending watches with an email can have the same number."""
         return self._settings.watch_limit if self._settings else 0
 
     def must_wait(self, phone: str) -> bool:
@@ -222,7 +205,9 @@ class SmsAlerts:
 
     def _send_alert(self, phone: str, openings: list[dict[str, Any]], queued: float):
         # The person may have stopped texts, or been sent this one, since it was queued
-        wanted = self._storage.still_wanted(phone, [o["request_id"] for o in openings])
+        wanted, text_only_ids = self._storage.still_wanted(
+            phone, [o["request_id"] for o in openings]
+        )
         openings = [o for o in openings if o["request_id"] in wanted]
         if not openings:
             return
@@ -240,7 +225,6 @@ class SmsAlerts:
         if failures is None:
             return
 
-        text_only_ids = [request_id for request_id, only in wanted.items() if only]
         reservation = self._storage.reserve(
             phone, text_only_ids, self._settings, self._balance
         )
@@ -248,74 +232,30 @@ class SmsAlerts:
             log.info(f"Text not sent: {reservation.name}.")
             return
 
-        result = self._send(
-            phone,
-            build_alert_text(openings),
-            reservation,
-            f"Text to {mask_number(phone)} for requests {sorted(wanted)}",
+        result = twilio_api.send_message(
+            self._settings, phone, build_alert_text(openings)
         )
-        if result.outcome not in (Outcome.ACCEPTED, Outcome.UNKNOWN):
-            rejected = result.outcome is Outcome.REJECTED
-            self._storage.release(reservation, text_only_ids, failed=rejected)
-            failures += rejected
-        if not self._remove_if_hopeless(phone, result.outcome, failures):
-            self._storage.record_delivery(phone, failures, result.sid)
-
-    def _send(
-        self, phone: str, text: str, reservation: int, description: str
-    ) -> SendResult:
-        """Sends a text that is reserved. The caller deals with one that wasn't sent."""
-        result = twilio_api.send_message(self._settings, phone, text)
-        log.info(f"{description}: {result.outcome.name}.")
-        if result.outcome is Outcome.ACCEPTED and result.segments > 1:
-            log.warning(f"A text took {result.segments} segments.")
-            self._storage.settle(
-                reservation, result.segments * self._settings.cost_per_text
-            )
+        log.info(
+            f"Text to {mask_number(phone)} for requests "
+            f"{sorted(wanted.union(text_only_ids))}: {result.outcome.name}."
+        )
+        if result.outcome is Outcome.ACCEPTED:
+            if result.segments > 1:
+                log.warning(f"A text took {result.segments} segments.")
+                self._storage.settle(
+                    reservation, result.segments * self._settings.cost_per_text
+                )
         elif result.outcome is Outcome.UNKNOWN:
             # It may have been sent, so it stays paid for and isn't repeated
             self._pause(NO_ANSWER_PAUSE_SECONDS)
-        elif result.outcome is Outcome.ACCOUNT_PROBLEM:
-            self._pause(ACCOUNT_PAUSE_SECONDS)
-        return result
-
-    def send_code(self, phone: str):
-        """
-        Texts a code to sign in with, if the number is on a watch and the limits allow
-        it. Returns straight away and doesn't tell, as anyone can enter any number.
-        """
-        timer = threading.Timer(CODE_DELAY_SECONDS, self._send_code, [phone])
-        timer.name = "SmsCode"
-        timer.daemon = True
-        timer.start()
-
-    def _send_code(self, phone: str):
-        try:
-            # It can have changed since the request
-            if not self.can_send_codes():
-                return
-            code = f"{secrets.randbelow(10**6):06}"
-            reservation = self._storage.reserve_code(
-                phone, code, self._settings, self._balance
-            )
-            if isinstance(reservation, Refusal):
-                log.info(f"Code not sent to {mask_number(phone)}: {reservation.name}.")
-                return
-            result = self._send(
-                phone,
-                build_code_text(code),
-                reservation,
-                f"Code to {mask_number(phone)}",
-            )
-            if result.outcome not in (Outcome.ACCEPTED, Outcome.UNKNOWN):
-                # Costs nothing, but counts as one of today's codes. Otherwise Twilio
-                # could be asked again and again for a number that replied STOP.
-                self._storage.settle(reservation, 0)
-            # Whether codes arrive isn't looked up. A stranger can ask for them while the
-            # phone is off, and that must not end anybody's watches.
-            self._remove_if_hopeless(phone, result.outcome, failures=0)
-        except Exception:
-            log.exception("Unexpected error while sending a sign-in code.")
+        else:
+            rejected = result.outcome is Outcome.REJECTED
+            self._storage.release(reservation, text_only_ids, failed=rejected)
+            failures += rejected
+            if result.outcome is Outcome.ACCOUNT_PROBLEM:
+                self._pause(ACCOUNT_PAUSE_SECONDS)
+        if not self._remove_if_hopeless(phone, result.outcome, failures):
+            self._storage.record_delivery(phone, failures, result.sid)
 
     def _check_last_text(self, phone: str) -> int | None:
         """
