@@ -772,6 +772,17 @@
 
           <p style="margin: 15px 0 0 0">Thank you for using Universeaty!</p>
           <p style="margin: 15px 0 5px 0"><em>The Universeaty Team</em></p>
+          {% if stop_url %}
+          <p style="margin: 20px 0 0 0">
+            Don't want these emails, or didn't ask for them?
+            <a
+              href="{{ stop_url }}"
+              target="_blank"
+              style="color: #555555; text-decoration: underline; white-space: nowrap"
+              >Stop all my alerts</a
+            >
+          </p>
+          {% endif %}
         </div>
 
         <!--[if !mso]><!-->

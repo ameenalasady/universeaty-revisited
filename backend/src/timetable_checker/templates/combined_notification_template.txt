@@ -39,3 +39,8 @@ Issues or feedback: https://github.com/ameenalasady/universeaty-revisited/issues
 
 Thank you for using Universeaty!
 The Universeaty Team
+{%- if stop_url %}
+
+Don't want these emails, or didn't ask for them? Stop all my alerts:
+{{ stop_url }}
+{%- endif %}

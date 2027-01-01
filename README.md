@@ -25,7 +25,7 @@ The process is designed to be simple and intuitive. Universeaty acts as your per
 *   **Historical Seat Analytics:** Visualize seat availability trends over time with interactive charts, helping you decide when a spot is most likely to open up.
 *   **Passwordless Dashboard:** Securely manage all your active watches in one place. No passwords required—just a one-click login link sent to your email.
 *   **Batch Course Watching:** Interested in an entire course? Watch all closed sections (lectures, labs, tutorials) with a single click.
-*   **Combined Alerts:** Sections that open at the same time arrive in one email instead of one each.
+*   **Combined Alerts:** Sections that open at the same time arrive in one email, and every alert has a link to stop them all without logging in.
 *   **Smart Search & Filters:** Quickly navigate through hundreds of courses with a responsive search interface and term-based filtering.
 *   **Mobile-First Design:** A fully responsive UI polished for both desktop and mobile devices, allowing you to monitor courses on the go.
 *   **Privacy-Conscious:** Your email is used solely for sending notifications and authentication links. It is never shared or used for marketing.

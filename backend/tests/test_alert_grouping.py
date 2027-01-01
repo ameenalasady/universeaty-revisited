@@ -3,7 +3,7 @@ import threading
 
 import pytest
 
-from timetable_checker import email_utils
+from timetable_checker import alert_links, email_utils
 from timetable_checker.config import NOTIFY_MAX_ATTEMPTS
 
 from .alert_helpers import (
@@ -27,6 +27,7 @@ def outbox(monkeypatch):
     box = Outbox()
     monkeypatch.setattr(email_utils, "PersistentSmtpSender", box)
     monkeypatch.setattr(email_utils, "is_smtp_circuit_open", lambda: False)
+    monkeypatch.setattr(alert_links, "PUBLIC_API_URL", "https://api.example.com")
     return box
 
 
@@ -49,6 +50,7 @@ def test_single_opening_keeps_its_subject_and_layout(tmp_path, outbox):
     assert email["subject"] == f"Universeaty Course Alert: Seats Open in {CHEM}"
     assert f"this specific request (ID: {opened})" in email["text"]
     assert "Open seats: 3" in email["text"]
+    assert email["headers"]["List-Unsubscribe-Post"] == "List-Unsubscribe=One-Click"
     assert statuses(client) == {opened: "notified", full: "pending"}
     assert rows(client)[full]["last_checked_at"]
 
@@ -61,6 +63,7 @@ def test_several_openings_in_one_course(tmp_path, outbox):
 
     [email] = outbox.sent
     assert email["subject"] == f"Universeaty Course Alert: 3 Sections Open in {CHEM}"
+    assert "List-Unsubscribe" in email["headers"]
     for body in (email["text"], email["html"]):
         assert "3 open seats" in body
         assert "1 open seat" in body
@@ -70,6 +73,7 @@ def test_several_openings_in_one_course(tmp_path, outbox):
             assert f"Room {section}" in body
         assert body.count("criteria.jsp") == 1
         assert "08:30" in body
+        assert "?stop=" in body
     assert set(statuses(client).values()) == {"notified"}
 
 
@@ -303,6 +307,18 @@ def test_check_that_read_old_data_does_not_send_again(tmp_path, outbox):
     client.fetcher.on_fetch = lambda term_id: None
     run_workers(client)
     assert len(outbox.sent) == 1
+
+
+def test_stopping_cancels_alerts_that_are_already_queued(tmp_path, outbox):
+    client = make_client(tmp_path, {FALL: {CHEM: sections("C01", "C02")}})
+    for section in ("C01", "C02"):
+        watch(client, EMAIL, CHEM, section)
+    client._check_watched_courses()
+    assert client.storage.stop_pending_watches(lambda email: email == EMAIL) == 2
+    run_workers(client)
+    assert outbox.sent == []
+    assert set(statuses(client).values()) == {"cancelled"}
+    assert not client._in_flight_req_ids
 
 
 def test_cancelling_one_queued_request_drops_only_that_one(tmp_path, outbox):

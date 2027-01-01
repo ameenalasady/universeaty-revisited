@@ -7,6 +7,7 @@ import os
 import sqlite3
 import threading
 import time
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -1356,6 +1357,46 @@ class RequestStorage:
             except sqlite3.Error as e:
                 log.error(f"Storage: Error cancelling request {request_id}: {e}")
                 return False
+            finally:
+                if conn:
+                    conn.close()
+
+    def stop_pending_watches(self, is_match: Callable[[str], bool]) -> int:
+        """
+        Cancels every pending watch whose email address satisfies is_match.
+        Watches that were already notified, cancelled or in error are left as they are.
+
+        Returns:
+            The number of watches cancelled.
+
+        Raises:
+            DatabaseError: If the change could not be saved.
+        """
+        with self.db_lock:
+            conn = None
+            try:
+                conn = sqlite3.connect(self.db_path, check_same_thread=False)
+                cursor = conn.cursor()
+                cursor.execute(
+                    f"SELECT DISTINCT email FROM {self.WATCH_REQUESTS_TABLE} WHERE status = ?",
+                    (self.STATUS_PENDING,),
+                )
+                # More than one only if an address was stored with different capitals
+                emails = [row[0] for row in cursor.fetchall() if is_match(row[0])]
+                stopped = 0
+                for email in emails:
+                    cursor.execute(
+                        f"UPDATE {self.WATCH_REQUESTS_TABLE} SET status = ? WHERE email = ? AND status = ?",
+                        (self.STATUS_CANCELLED, email, self.STATUS_PENDING),
+                    )
+                    stopped += cursor.rowcount
+                conn.commit()
+                return stopped
+            except sqlite3.Error as e:
+                log.error(f"Storage: Error stopping pending watches: {e}")
+                raise DatabaseError(
+                    f"Could not stop pending watches: {e}", original_exception=e
+                ) from e
             finally:
                 if conn:
                     conn.close()

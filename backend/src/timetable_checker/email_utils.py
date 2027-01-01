@@ -44,7 +44,7 @@ COMBINED_TEXT_TEMPLATE = "combined_notification_template.txt"
 
 # How many sections a combined alert describes in full. Any others are still named,
 # with their open seats, in a short list under their course. Gmail cuts off emails
-# over about 100 KB, which would hide the end of the list.
+# over about 100 KB, which would hide the stop link.
 MAX_DETAILED_SECTIONS = 20
 
 # Get a logger specific to this module
@@ -69,6 +69,26 @@ except Exception:
     log.exception(
         "FATAL: Failed to initialize Jinja2 Environment."
     )  # Log full traceback
+
+
+class _UnwrappedHeader(str):
+    """
+    A header value that is written on one line, exactly as given. By default, the email
+    library encodes long URLs as =?utf-8?q?...?= text, which mail apps don't accept in
+    List-Unsubscribe.
+    """
+
+    name: str
+
+    def __new__(cls, name: str, value: str):
+        if "\r" in value or "\n" in value:
+            raise ValueError(f"Line break in the value of the {name} header.")
+        header = super().__new__(cls, value)
+        header.name = name
+        return header
+
+    def fold(self, *, policy) -> str:
+        return f"{self.name}: {self}{policy.linesep}"
 
 
 # --- Shared Rate Limiter ---
@@ -200,7 +220,7 @@ def _utc_now_str() -> str:
 
 
 def create_seat_alert(
-    openings: list[dict[str, Any]], check_time_str: str
+    openings: list[dict[str, Any]], stop_url: str, check_time_str: str
 ) -> tuple[str, str, str] | None:
     """
     Generates the subject, HTML body and plain-text body for one or more openings.
@@ -208,15 +228,18 @@ def create_seat_alert(
     Args:
         openings: One dict per section, with the keyword arguments of
                   create_notification_email that describe it.
+        stop_url: The page where the recipient can stop all their alerts.
         check_time_str: When the seats were seen, for display.
     """
     if len(openings) == 1:
-        return create_notification_email(**openings[0], check_time_str=check_time_str)
-    return _create_combined_email(openings, check_time_str)
+        return create_notification_email(
+            **openings[0], stop_url=stop_url, check_time_str=check_time_str
+        )
+    return _create_combined_email(openings, stop_url, check_time_str)
 
 
 def _create_combined_email(
-    openings: list[dict[str, Any]], check_time_str: str
+    openings: list[dict[str, Any]], stop_url: str, check_time_str: str
 ) -> tuple[str, str, str] | None:
     """Generates one alert for several sections, grouped by course and term."""
     courses: dict[tuple[str, str], dict[str, Any]] = {}
@@ -250,6 +273,7 @@ def _create_combined_email(
             "courses": list(courses.values()),
             "total": len(openings),
             "check_time_str": check_time_str,
+            "stop_url": stop_url,
         },
     )
     if not bodies:
@@ -270,6 +294,7 @@ def create_notification_email(
     schedule: str | None = None,
     location: str | None = None,
     is_online: bool = False,
+    stop_url: str | None = None,
     check_time_str: str | None = None,
 ) -> tuple[str, str, str] | None:
     """
@@ -288,6 +313,7 @@ def create_notification_email(
         schedule: Optional formatted schedule string (e.g., "Mon 08:30-09:20").
         location: Optional room/location string.
         is_online: Whether the section is offered online.
+        stop_url: The page where the recipient can stop all their alerts.
         check_time_str: When the seats were seen, for display. Defaults to now.
 
     Returns:
@@ -309,6 +335,7 @@ def create_notification_email(
         "schedule": schedule,
         "location": location,
         "is_online": is_online,
+        "stop_url": stop_url,
     }
     bodies = _render_alert(TEMPLATE_FILENAME, NOTIFICATION_TEXT_TEMPLATE, context)
     return (subject, *bodies) if bodies else None
@@ -354,6 +381,7 @@ def _prepare_message(
     subject: str,
     html_body: str,
     text_body: str,
+    headers: dict[str, str] | None = None,
 ) -> EmailMessage | None:
     """
     Validates inputs and builds the EmailMessage to send.
@@ -390,6 +418,8 @@ def _prepare_message(
     # which add_alternative() alone omits. Both help keep mail out of spam folders.
     em.set_content(text_body)
     em.add_alternative(html_body, subtype="html")
+    for name, value in (headers or {}).items():
+        em[name] = _UnwrappedHeader(name, value)
     return em
 
 
@@ -525,6 +555,7 @@ def send_email(
     subject: str,
     html_body: str,
     text_body: str,
+    headers: dict[str, str] | None = None,
 ) -> bool:
     """
     Sends a single HTML email using a new, one-shot SMTP connection.
@@ -537,7 +568,7 @@ def send_email(
     Returns False for other transient/non-recipient-permanent send failures
     (including when the circuit breaker is open).
     """
-    em = _prepare_message(email_address, subject, html_body, text_body)
+    em = _prepare_message(email_address, subject, html_body, text_body, headers)
     if em is None:
         return False
 
@@ -625,6 +656,7 @@ class PersistentSmtpSender:
         subject: str,
         html_body: str,
         text_body: str,
+        headers: dict[str, str] | None = None,
     ) -> bool:
         """
         Sends one email over the reused connection, reconnecting as needed.
@@ -633,7 +665,7 @@ class PersistentSmtpSender:
         Returns False for other transient/non-recipient-permanent send failures
         (including when the circuit breaker is open).
         """
-        em = _prepare_message(email_address, subject, html_body, text_body)
+        em = _prepare_message(email_address, subject, html_body, text_body, headers)
         if em is None:
             return False
 

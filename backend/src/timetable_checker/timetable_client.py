@@ -16,7 +16,7 @@ from typing import Any
 
 import requests
 
-from . import email_utils
+from . import alert_links, email_utils
 
 # Config and Utils
 from .config import (
@@ -1351,7 +1351,10 @@ class McMasterTimetableClient:
             return
         req_ids = [o["request_id"] for o in openings]
 
-        email_content = email_utils.create_seat_alert(openings, task["check_time_str"])
+        stop_token = alert_links.create_stop_token(email)
+        email_content = email_utils.create_seat_alert(
+            openings, alert_links.stop_page_url(stop_token), task["check_time_str"]
+        )
         if not email_content:
             log.error(f"Email generation failed for requests {req_ids}")
             return
@@ -1363,6 +1366,7 @@ class McMasterTimetableClient:
                 subject,
                 html_body,
                 text_body,
+                headers=alert_links.unsubscribe_headers(stop_token),
             )
         except EmailRecipientInvalidError as invalid_err:
             # Permanent failure for this address; mark its requests as error in DB
