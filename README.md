@@ -58,6 +58,8 @@ A high-performance Flask API designed for reliability and scale.
 *   **Asynchronous Processing:** Threaded worker queue for decoupled, non-blocking email notifications.
 *   **Core Logic:** Multi-threaded scraper that periodically fetches data from McMaster's official timetable, compares it against active watches, and dispatches alerts.
 
+Emails are sent through a Gmail account by default. To send them from your own domain with a free SMTP provider, and keep Gmail as the backup, see [backend/EMAIL_SETUP.md](backend/EMAIL_SETUP.md).
+
 #### CI/CD & Code Quality
 
 *   **CI:** Automated testing and build verification via GitHub Actions.

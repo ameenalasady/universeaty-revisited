@@ -6,3 +6,5 @@ ruff>=0.11.0
 
 # Testing
 pytest>=9.0.0
+aiosmtpd>=1.4.6  # fake SMTP servers
+trustme>=1.2.0  # TLS certificates for them

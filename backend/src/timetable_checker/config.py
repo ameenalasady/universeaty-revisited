@@ -1,6 +1,7 @@
 # src/timetable_checker/config.py
 import logging
 import os
+import re
 
 from dotenv import load_dotenv
 
@@ -54,6 +55,73 @@ BACKUP_COUNT = int(os.environ.get("LOG_BACKUP_COUNT", 5))  # Default 5 backups
 # Email Settings
 EMAIL_SENDER = os.environ.get("EMAIL_SENDER")
 EMAIL_PASSWORD = os.environ.get("PASSWORD")  # Ensure this key matches your .env file
+
+# What is wrong with the optional settings below. email_utils logs these, because
+# logging isn't set up yet while this file is loading.
+EMAIL_CONFIG_PROBLEMS: list[str] = []
+
+
+def _looks_like_email(value: str) -> bool:
+    return re.fullmatch(r"[^@\s<>,]+@[^@\s<>,]+\.[^@\s<>,]+", value) is not None
+
+
+# Optional Reply-To address for all emails, whichever provider sends them
+EMAIL_REPLY_TO = os.environ.get("EMAIL_REPLY_TO", "").strip()
+if EMAIL_REPLY_TO and not _looks_like_email(EMAIL_REPLY_TO):
+    EMAIL_CONFIG_PROBLEMS.append(
+        "EMAIL_REPLY_TO is not a plain email address, so it is ignored."
+    )
+    EMAIL_REPLY_TO = ""
+
+# Optional primary SMTP provider (e.g. Brevo). When it is set up, emails go through
+# it first and the Gmail account above becomes the backup. See backend/EMAIL_SETUP.md.
+_primary_problems: list[str] = []
+
+
+def _primary_text(name: str) -> str:
+    value = os.environ.get(name, "").strip()
+    if not value:
+        _primary_problems.append(f"{name} is missing")
+    return value
+
+
+def _primary_int(name: str, default: int, minimum: int) -> int:
+    value = os.environ.get(name, "").strip()
+    if not value:
+        return default
+    if value.isdecimal() and int(value) >= minimum:
+        return int(value)
+    _primary_problems.append(f"{name} is not a whole number of at least {minimum}")
+    return default
+
+
+PRIMARY_SMTP_HOST = _primary_text("PRIMARY_SMTP_HOST")
+# 465 uses TLS from the start, any other port STARTTLS
+PRIMARY_SMTP_PORT = _primary_int("PRIMARY_SMTP_PORT", 587, 1)
+PRIMARY_SMTP_USERNAME = _primary_text("PRIMARY_SMTP_USERNAME")
+PRIMARY_SMTP_PASSWORD = _primary_text("PRIMARY_SMTP_PASSWORD")
+PRIMARY_SMTP_SENDER = _primary_text("PRIMARY_SMTP_SENDER")
+if PRIMARY_SMTP_SENDER and not _looks_like_email(PRIMARY_SMTP_SENDER):
+    _primary_problems.append("PRIMARY_SMTP_SENDER is not a plain email address")
+# Most emails to send through it in any 24 hours; the rest go through Gmail
+PRIMARY_SMTP_DAILY_LIMIT = _primary_int("PRIMARY_SMTP_DAILY_LIMIT", 300, 1)
+# Part of the daily limit that only access codes may use
+PRIMARY_SMTP_AUTH_RESERVE = _primary_int("PRIMARY_SMTP_AUTH_RESERVE", 30, 0)
+if PRIMARY_SMTP_AUTH_RESERVE >= PRIMARY_SMTP_DAILY_LIMIT:
+    _primary_problems.append(
+        "PRIMARY_SMTP_AUTH_RESERVE is not below PRIMARY_SMTP_DAILY_LIMIT"
+    )
+
+PRIMARY_SMTP_ENABLED = not _primary_problems
+if _primary_problems and any(
+    value.strip()
+    for name, value in os.environ.items()
+    if name.startswith("PRIMARY_SMTP_")
+):
+    EMAIL_CONFIG_PROBLEMS.append(
+        "The primary SMTP provider is not set up correctly, so all emails go through "
+        f"Gmail: {'; '.join(_primary_problems)}."
+    )
 
 # API / Service Settings
 ADMIN_API_KEY = os.environ.get("ADMIN_API_KEY")

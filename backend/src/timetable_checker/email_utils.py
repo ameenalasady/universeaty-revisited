@@ -18,15 +18,27 @@ from jinja2 import (
 
 # --- Import Configuration First ---
 from .config import (
+    DATABASE_PATH,
+    EMAIL_CONFIG_PROBLEMS,
     EMAIL_DAILY_WARN_THRESHOLDS,
     EMAIL_PASSWORD,
     EMAIL_RATE_PER_MINUTE,
+    EMAIL_REPLY_TO,
     EMAIL_SENDER,
+    PRIMARY_SMTP_AUTH_RESERVE,
+    PRIMARY_SMTP_DAILY_LIMIT,
+    PRIMARY_SMTP_ENABLED,
+    PRIMARY_SMTP_HOST,
+    PRIMARY_SMTP_PASSWORD,
+    PRIMARY_SMTP_PORT,
+    PRIMARY_SMTP_SENDER,
+    PRIMARY_SMTP_USERNAME,
     SMTP_CIRCUIT_COOLDOWN_SECONDS,
     SMTP_CIRCUIT_FAILURE_THRESHOLD,
     TEMPLATE_DIR,
     TEMPLATE_FILENAME,
 )
+from .email_quota import DailyQuota
 from .exceptions import EmailRecipientInvalidError
 
 # --- SMTP Connection Settings ---
@@ -64,8 +76,8 @@ except Exception:
 
 
 # --- Shared Rate Limiter ---
-# Paces ALL outbound sends (across every worker) to a steady rate instead of
-# bursting, regardless of how many requests are queued at once.
+# Paces ALL outbound sends of a provider (across every worker) to a steady rate
+# instead of bursting, regardless of how many requests are queued at once.
 class _RateLimiter:
     def __init__(self, rate_per_minute: int):
         self._interval = 60.0 / max(rate_per_minute, 1)
@@ -81,51 +93,128 @@ class _RateLimiter:
             time.sleep(wait)
 
 
-_rate_limiter = _RateLimiter(EMAIL_RATE_PER_MINUTE)
-
 # --- SMTP Circuit Breaker ---
-# Trips after repeated consecutive SMTP failures (any worker, any connection) and
-# blocks further send attempts for a cooldown period. Protects against exactly the
-# failure mode that caused the DNS/connection storm: retrying nonstop into an
-# actively-failing Gmail endpoint.
-_circuit_lock = threading.Lock()
-_consecutive_failures = 0
-_circuit_open_until = 0.0
+# Trips after repeated consecutive SMTP failures of a provider (any worker, any
+# connection) and blocks further attempts with it for a cooldown period. Protects
+# against exactly the failure mode that caused the DNS/connection storm: retrying
+# nonstop into an actively-failing Gmail endpoint.
+class _CircuitBreaker:
+    def __init__(self, provider_name: str):
+        self._provider_name = provider_name
+        self._lock = threading.Lock()
+        self._consecutive_failures = 0
+        self._open_until = 0.0
+
+    def is_open(self) -> bool:
+        with self._lock:
+            return time.monotonic() < self._open_until
+
+    def record_success(self):
+        with self._lock:
+            if self._consecutive_failures or self._open_until:
+                log.info(
+                    f"SMTP circuit breaker for {self._provider_name} reset after "
+                    f"successful send."
+                )
+            self._consecutive_failures = 0
+            self._open_until = 0.0
+
+    def record_failure(self):
+        with self._lock:
+            self._consecutive_failures += 1
+            if (
+                self._consecutive_failures >= SMTP_CIRCUIT_FAILURE_THRESHOLD
+                and time.monotonic() >= self._open_until
+            ):
+                self._open_until = time.monotonic() + SMTP_CIRCUIT_COOLDOWN_SECONDS
+                log.error(
+                    f"SMTP circuit breaker OPEN for {self._provider_name} after "
+                    f"{self._consecutive_failures} consecutive failures. Pausing its "
+                    f"sends for {SMTP_CIRCUIT_COOLDOWN_SECONDS}s."
+                )
+
+
+# --- Providers ---
+class _Provider:
+    """An SMTP account to send through, with its own pacing, breaker and quota."""
+
+    def __init__(
+        self,
+        name: str,
+        host: str,
+        port: int,
+        username: str | None,
+        password: str | None,
+        sender: str | None,
+        implicit_tls: bool,
+        quota: DailyQuota | None = None,
+    ):
+        self.name = name
+        self.host = host
+        self.port = port
+        self.username = username
+        self.password = password
+        self.sender = sender
+        self.implicit_tls = implicit_tls
+        self.quota = quota
+        self.rate_limiter = _RateLimiter(EMAIL_RATE_PER_MINUTE)
+        self.circuit = _CircuitBreaker(name)
+
+
+def _build_providers() -> list[_Provider]:
+    """Returns the providers in the order to try them. Gmail is always the last."""
+    for problem in EMAIL_CONFIG_PROBLEMS:
+        log.warning(problem)
+
+    gmail = _Provider(
+        name="Gmail",
+        host=SMTP_SERVER,
+        port=SMTP_PORT,
+        username=EMAIL_SENDER,
+        password=EMAIL_PASSWORD,
+        sender=EMAIL_SENDER,
+        implicit_tls=True,
+    )
+    if not PRIMARY_SMTP_ENABLED:
+        return [gmail]
+
+    log.info(
+        f"Sending emails through {PRIMARY_SMTP_HOST} as {PRIMARY_SMTP_SENDER}, up to "
+        f"{PRIMARY_SMTP_DAILY_LIMIT} a day ({PRIMARY_SMTP_AUTH_RESERVE} of them kept "
+        f"for access codes), with Gmail as the backup."
+    )
+    primary = _Provider(
+        name=PRIMARY_SMTP_HOST,
+        host=PRIMARY_SMTP_HOST,
+        port=PRIMARY_SMTP_PORT,
+        username=PRIMARY_SMTP_USERNAME,
+        password=PRIMARY_SMTP_PASSWORD,
+        sender=PRIMARY_SMTP_SENDER,
+        implicit_tls=PRIMARY_SMTP_PORT == 465,
+        quota=DailyQuota(PRIMARY_SMTP_HOST, PRIMARY_SMTP_DAILY_LIMIT, DATABASE_PATH),
+    )
+    return [primary, gmail]
+
+
+_providers = _build_providers()
 
 
 def is_smtp_circuit_open() -> bool:
-    """Returns True if the circuit breaker is currently tripped (sends should be skipped)."""
-    with _circuit_lock:
-        return time.monotonic() < _circuit_open_until
-
-
-def _record_smtp_success():
-    global _consecutive_failures, _circuit_open_until
-    with _circuit_lock:
-        if _consecutive_failures or _circuit_open_until:
-            log.info("SMTP circuit breaker reset after successful send.")
-        _consecutive_failures = 0
-        _circuit_open_until = 0.0
-
-
-def _record_smtp_failure():
-    global _consecutive_failures, _circuit_open_until
-    with _circuit_lock:
-        _consecutive_failures += 1
-        if (
-            _consecutive_failures >= SMTP_CIRCUIT_FAILURE_THRESHOLD
-            and time.monotonic() >= _circuit_open_until
-        ):
-            _circuit_open_until = time.monotonic() + SMTP_CIRCUIT_COOLDOWN_SECONDS
-            log.error(
-                f"SMTP circuit breaker OPEN after {_consecutive_failures} consecutive "
-                f"failures. Pausing all sends for {SMTP_CIRCUIT_COOLDOWN_SECONDS}s."
-            )
+    """Returns True if no provider can currently take a seat alert (sends should be skipped)."""
+    return all(
+        provider.circuit.is_open()
+        or (
+            provider.quota is not None
+            and not provider.quota.has_room(PRIMARY_SMTP_AUTH_RESERVE)
+        )
+        for provider in _providers
+    )
 
 
 # --- Daily Send Cap Warning ---
 # Personal Gmail accounts are limited to roughly 500 recipients/24h. We don't enforce
 # this (see EMAIL_DAILY_WARN_THRESHOLDS in config), just log loudly as we approach it.
+# Only counts Gmail sends; a primary provider has its own DailyQuota.
 _daily_lock = threading.Lock()
 _daily_count = 0
 _daily_date = None
@@ -281,6 +370,10 @@ def send_auth_email(email_address: str, auth_code: str, magic_link_url: str) -> 
     return send_email(email_address, subject, html_body, text_body)
 
 
+def _from_header(sender: str) -> str:
+    return f"Universeaty Alerts <{sender}>"
+
+
 def _prepare_message(
     email_address: str, subject: str, html_body: str, text_body: str
 ) -> EmailMessage | None:
@@ -312,9 +405,11 @@ def _prepare_message(
         return None
 
     em = EmailMessage()
-    em["From"] = f"Universeaty Alerts <{EMAIL_SENDER}>"
+    em["From"] = _from_header(EMAIL_SENDER)  # replaced if another provider sends it
     em["To"] = email_address
     em["Subject"] = subject
+    if EMAIL_REPLY_TO:
+        em["Reply-To"] = EMAIL_REPLY_TO
     # Set the plain-text part first: this also adds the top-level MIME-Version header,
     # which add_alternative() alone omits. Both help keep mail out of spam folders.
     em.set_content(text_body)
@@ -322,34 +417,113 @@ def _prepare_message(
     return em
 
 
-def _open_connection() -> smtplib.SMTP_SSL:
-    """Opens and authenticates a new SMTP_SSL connection to Gmail."""
+class _OutcomeTracking:
+    """
+    Makes an SMTP connection remember whether a complete message was handed over
+    without the server's verdict on it arriving.
+    """
+
+    outcome_unknown = False
+
+    def send(self, s):
+        super().send(s)
+        # smtplib passes commands as str and only the message itself as bytes
+        if isinstance(s, bytes):
+            self.outcome_unknown = True
+
+    def getreply(self):
+        reply = super().getreply()
+        self.outcome_unknown = False
+        return reply
+
+
+class _TlsConnection(_OutcomeTracking, smtplib.SMTP_SSL):
+    pass
+
+
+class _StartTlsConnection(_OutcomeTracking, smtplib.SMTP):
+    pass
+
+
+def _open_connection(provider: _Provider) -> smtplib.SMTP:
+    """Opens and authenticates a new encrypted connection to the provider."""
     context = ssl.create_default_context()
-    smtp = smtplib.SMTP_SSL(
-        SMTP_SERVER, SMTP_PORT, timeout=SMTP_CONNECT_TIMEOUT_SECONDS, context=context
-    )
-    smtp.login(EMAIL_SENDER, EMAIL_PASSWORD)
+    if provider.implicit_tls:
+        smtp = _TlsConnection(
+            provider.host,
+            provider.port,
+            timeout=SMTP_CONNECT_TIMEOUT_SECONDS,
+            context=context,
+        )
+    else:
+        smtp = _StartTlsConnection(
+            provider.host, provider.port, timeout=SMTP_CONNECT_TIMEOUT_SECONDS
+        )
+    try:
+        if not provider.implicit_tls:
+            # Raises if the server doesn't offer it, so the login is never sent in clear
+            smtp.starttls(context=context)
+        smtp.login(provider.username, provider.password)
+    except Exception:
+        smtp.close()
+        raise
     return smtp
 
 
+def _is_clearly_bad_recipient(error: str) -> bool:
+    """
+    Whether a 5xx reply is certainly about the recipient's address, and not about
+    our sender address, quota, account or content. Providers use the same basic
+    codes (550, 553...) for all of these. When in doubt the answer is no, because
+    yes permanently fails the user's watch.
+    """
+    enhanced_code = re.search(r"\b5\.\d{1,3}\.\d{1,3}\b", error)
+    if enhanced_code:
+        # RFC 3463: bad mailbox, bad domain, bad syntax, moved, no mail accepted
+        return enhanced_code.group() in {"5.1.1", "5.1.2", "5.1.3", "5.1.6", "5.1.10"}
+    text = error.lower()
+    if re.search(r"sender|from|quota|limit|credit|suspend|polic|spam|block|auth", text):
+        return False
+    return any(
+        phrase in text
+        for phrase in (
+            "user unknown",
+            "unknown user",
+            "no such user",
+            "does not exist",
+            "invalid recipient",
+            "invalid mailbox",
+            "mailbox not found",
+        )
+    )
+
+
 def _perform_smtp_send(
-    smtp: smtplib.SMTP_SSL, email_address: str, em: EmailMessage, subject: str
+    smtp: smtplib.SMTP,
+    provider: _Provider,
+    email_address: str,
+    em: EmailMessage,
+    subject: str,
 ) -> bool:
     """
-    Sends a prepared message over an already-connected SMTP session.
+    Sends a prepared message over the provider's already-connected SMTP session.
     Returns True if successful.
     Raises EmailRecipientInvalidError for permanent recipient errors.
     Returns False for other transient/non-recipient-permanent send failures.
     """
+    # Gmail on its own keeps its broader rule for what counts as a bad recipient. With
+    # a primary provider, a wrong guess would also skip the backup.
+    be_strict = len(_providers) > 1
+    em.replace_header("From", _from_header(provider.sender))
     try:
-        smtp.sendmail(EMAIL_SENDER, email_address, em.as_string())
+        smtp.sendmail(provider.sender, email_address, em.as_string())
         log.info(
-            f"HTML Email successfully sent to {email_address} with subject '{subject}'"
+            f"HTML Email successfully sent to {email_address} with subject '{subject}' via {provider.name}"
         )
         return True
     except smtplib.SMTPAuthenticationError:
         log.error(
-            f"SMTP Authentication Error for {EMAIL_SENDER}. Check email/password (App Password?)."
+            f"SMTP Authentication Error for {provider.sender} via {provider.name}. Check email/password (App Password?)."
         )
         # This is a system-level issue, not recipient-specific.
         # raise NotificationSystemError("SMTP Authentication Failed", original_exception=e) # Option
@@ -363,9 +537,12 @@ def _perform_smtp_send(
             msg_str = (
                 msg_bytes.decode("utf-8", errors="replace").replace("\n", " ").strip()
             )
-            if 500 <= code < 600:  # 5xx codes are permanent errors
+            # 5xx codes are permanent errors
+            if 500 <= code < 600 and (
+                not be_strict or _is_clearly_bad_recipient(msg_str)
+            ):
                 log.error(
-                    f"Permanent SMTP error {code} (RecipientsRefused) for recipient {email_address}: {msg_str}"
+                    f"Permanent SMTP error {code} (RecipientsRefused) from {provider.name} for recipient {email_address}: {msg_str}"
                 )
                 # Pass the combined code and cleaned message string
                 raise EmailRecipientInvalidError(
@@ -373,7 +550,7 @@ def _perform_smtp_send(
                 ) from e
             else:  # Non-permanent error for our recipient
                 log.warning(
-                    f"SMTP error {code} (RecipientsRefused) for recipient {email_address}: {msg_str}. Will retry."
+                    f"SMTP error {code} (RecipientsRefused) from {provider.name} for recipient {email_address}: {msg_str}. Will retry."
                 )
         else:  # Error occurred but not for our specific recipient
             log.error(
@@ -392,7 +569,7 @@ def _perform_smtp_send(
             .strip()
         )
         log.error(
-            f"SMTP Sender {e.sender} refused with code {e.smtp_code}: {msg_str}. System issue, request will retry."
+            f"SMTP Sender {e.sender} refused by {provider.name} with code {e.smtp_code}: {msg_str}. System issue, request will retry."
         )
         # raise NotificationSystemError(f"Sender {e.sender} refused: {e.smtp_code} {msg_str}", original_exception=e) # Option
         return False
@@ -411,19 +588,24 @@ def _perform_smtp_send(
         if 500 <= e.smtp_code < 600:  # Permanent error
             # Check if this is the "553 5.1.3 The recipient address..." error or similar.
             # Common codes: 550 (User unknown), 553 (Address syntax / invalid address)
-            if e.smtp_code in [550, 553] or any(
-                keyword in msg_str.lower()
-                for keyword in [
-                    "recipient",
-                    "address",
-                    "rfc 5321",
-                    "user unknown",
-                    "no such user",
-                    "mailbox unavailable",
-                ]
+            if (
+                _is_clearly_bad_recipient(msg_str)
+                if be_strict
+                else e.smtp_code in [550, 553]
+                or any(
+                    keyword in msg_str.lower()
+                    for keyword in [
+                        "recipient",
+                        "address",
+                        "rfc 5321",
+                        "user unknown",
+                        "no such user",
+                        "mailbox unavailable",
+                    ]
+                )
             ):
                 log.error(
-                    f"Permanent SMTP data error {e.smtp_code} likely due to invalid recipient {email_address}: {msg_str}"
+                    f"Permanent SMTP data error {e.smtp_code} from {provider.name} likely due to invalid recipient {email_address}: {msg_str}"
                 )
                 # Pass the combined code and cleaned message string
                 raise EmailRecipientInvalidError(
@@ -432,19 +614,21 @@ def _perform_smtp_send(
             else:
                 # Other permanent data error (e.g., message rejected as spam, policy violation)
                 log.error(
-                    f"Permanent SMTP data error {e.smtp_code} sending to {email_address}: {msg_str}. Request will remain pending for retry."
+                    f"Permanent SMTP data error {e.smtp_code} from {provider.name} sending to {email_address}: {msg_str}. Request will remain pending for retry."
                 )
         else:  # Non-permanent data error (e.g., 4xx codes)
             log.warning(
-                f"Temporary SMTP data error {e.smtp_code} sending to {email_address}: {msg_str}. Will retry."
+                f"Temporary SMTP data error {e.smtp_code} from {provider.name} sending to {email_address}: {msg_str}. Will retry."
             )
         return False  # Default to retry unless EmailRecipientInvalidError was raised
     except smtplib.SMTPException as e:  # Catch-all for other smtplib errors
-        log.error(f"Generic SMTPException sending email to {email_address}: {e}")
+        log.error(
+            f"Generic SMTPException sending email to {email_address} via {provider.name}: {e}"
+        )
         return False
     except Exception as e:  # Non-SMTP exceptions (network issues, etc.)
         log.exception(
-            f"An unexpected non-SMTP error occurred during email sending to {email_address}: {e}"
+            f"An unexpected non-SMTP error occurred during email sending to {email_address} via {provider.name}: {e}"
         )
         return False
 
@@ -455,8 +639,9 @@ def send_email(
     """
     Sends a single HTML email using a new, one-shot SMTP connection.
     Intended for low-volume, latency-sensitive sends (e.g. auth emails) where
-    connection reuse isn't worthwhile. High-volume notification sends should use
-    PersistentSmtpSender instead.
+    connection reuse isn't worthwhile. These may use the part of the primary
+    provider's daily limit that is kept free for them. High-volume notification
+    sends should use PersistentSmtpSender instead.
 
     Returns True if successful.
     Raises EmailRecipientInvalidError for permanent recipient errors.
@@ -467,43 +652,16 @@ def send_email(
     if em is None:
         return False
 
-    if is_smtp_circuit_open():
-        log.warning(
-            f"SMTP circuit breaker is open; skipping send to {email_address} without attempting a connection."
-        )
-        return False
-
-    _rate_limiter.acquire()
-
+    sender = PersistentSmtpSender()
     try:
-        smtp = _open_connection()
-    except Exception as e:
-        log.error(f"Failed to connect/authenticate to SMTP server: {e}")
-        _record_smtp_failure()
-        return False
-
-    try:
-        result = _perform_smtp_send(smtp, email_address, em, subject)
-    except EmailRecipientInvalidError:
-        # Permanent per-recipient failure; not an SMTP health signal.
-        raise
-    else:
-        if result:
-            _record_smtp_success()
-            _record_daily_send()
-        else:
-            _record_smtp_failure()
-        return result
+        return sender._deliver(email_address, em, subject, keep_free=0)
     finally:
-        try:
-            smtp.quit()
-        except Exception:
-            pass
+        sender.close()
 
 
 class PersistentSmtpSender:
     """
-    Holds a single reusable SMTP connection for one worker thread, sending many
+    Holds a reusable SMTP connection per provider for one worker thread, sending many
     emails without reconnecting (and re-doing DNS + TLS + login) for each one.
     Reconnects transparently on failure or once the connection ages out.
 
@@ -511,45 +669,111 @@ class PersistentSmtpSender:
     """
 
     def __init__(self):
-        self._smtp: smtplib.SMTP_SSL | None = None
-        self._connected_at: float = 0.0
+        # Each provider's open connection and when it was opened
+        self._connections: dict[_Provider, tuple[smtplib.SMTP, float]] = {}
 
-    def _ensure_connection(self):
-        now = time.monotonic()
-        if (
-            self._smtp is not None
-            and (now - self._connected_at) > SMTP_CONNECTION_MAX_AGE_SECONDS
-        ):
-            self._close()
-
-        if self._smtp is None:
-            self._smtp = _open_connection()
-            self._connected_at = now
-            return
-
-        # Cheap health check before reusing a possibly-idle connection.
-        try:
-            status = self._smtp.noop()[0]
-            if status != 250:
-                raise smtplib.SMTPServerDisconnected(f"NOOP returned {status}")
-        except Exception:
-            self._close()
-            self._smtp = _open_connection()
-            self._connected_at = time.monotonic()
-
-    def _close(self):
-        if self._smtp is not None:
+    def _ensure_connection(self, provider: _Provider) -> smtplib.SMTP:
+        if provider in self._connections:
+            smtp, connected_at = self._connections[provider]
             try:
-                self._smtp.quit()
+                if time.monotonic() - connected_at > SMTP_CONNECTION_MAX_AGE_SECONDS:
+                    raise smtplib.SMTPServerDisconnected("Connection is too old")
+                # Cheap health check before reusing a possibly-idle connection.
+                status = smtp.noop()[0]
+                if status != 250:
+                    raise smtplib.SMTPServerDisconnected(f"NOOP returned {status}")
+                return smtp
+            except Exception:
+                self._close(provider)
+
+        smtp = _open_connection(provider)
+        self._connections[provider] = (smtp, time.monotonic())
+        return smtp
+
+    def _close(self, provider: _Provider):
+        connection = self._connections.pop(provider, None)
+        if connection is not None:
+            try:
+                connection[0].quit()
             except Exception:
                 pass
-            self._smtp = None
+
+    def _deliver(
+        self, email_address: str, em: EmailMessage, subject: str, keep_free: int
+    ) -> bool:
+        """
+        Tries each provider in turn until one accepts the message. `keep_free` is
+        how much of a provider's daily limit this message must leave unused.
+        """
+        return any(
+            self._send_through(provider, email_address, em, subject, keep_free)
+            for provider in _providers
+        )
+
+    def _send_through(
+        self,
+        provider: _Provider,
+        email_address: str,
+        em: EmailMessage,
+        subject: str,
+        keep_free: int,
+    ) -> bool:
+        if provider.circuit.is_open():
+            log.warning(
+                f"SMTP circuit breaker for {provider.name} is open; not using it for {email_address}."
+            )
+            return False
+
+        reservation = None
+        if provider.quota is not None:
+            reservation = provider.quota.reserve(keep_free)
+            if reservation is None:
+                log.info(
+                    f"No daily quota left on {provider.name} for the email to {email_address}."
+                )
+                return False
+
+        provider.rate_limiter.acquire()
+
+        smtp = None
+        result = False
+        try:
+            try:
+                smtp = self._ensure_connection(provider)
+            except Exception as e:
+                log.error(f"Failed to connect/authenticate to {provider.name}: {e}")
+            else:
+                # Raises for a permanent per-recipient failure, which isn't an SMTP
+                # health signal; the connection itself is still fine to reuse.
+                result = _perform_smtp_send(smtp, provider, email_address, em, subject)
+        finally:
+            outcome_unknown = smtp is not None and smtp.outcome_unknown
+            if reservation is not None and not result and not outcome_unknown:
+                provider.quota.release(reservation)
+
+        if result:
+            provider.circuit.record_success()
+            if provider.quota is None:
+                _record_daily_send()
+            return True
+
+        if outcome_unknown:
+            # A possible duplicate is better than a lost seat alert or access code.
+            log.warning(
+                f"Lost the connection to {provider.name} before it confirmed the email to {email_address}. "
+                f"Treating it as not sent, so it may arrive twice."
+            )
+        provider.circuit.record_failure()
+        # Don't trust the connection's state after a transient failure; force
+        # a reconnect on the next send rather than risk reusing a broken socket.
+        self._close(provider)
+        return False
 
     def send(
         self, email_address: str, subject: str, html_body: str, text_body: str
     ) -> bool:
         """
-        Sends one email over the reused connection, reconnecting as needed.
+        Sends one email over the reused connections, reconnecting as needed.
         Returns True if successful.
         Raises EmailRecipientInvalidError for permanent recipient errors.
         Returns False for other transient/non-recipient-permanent send failures
@@ -558,39 +782,11 @@ class PersistentSmtpSender:
         em = _prepare_message(email_address, subject, html_body, text_body)
         if em is None:
             return False
-
-        if is_smtp_circuit_open():
-            log.warning(
-                f"SMTP circuit breaker is open; skipping send to {email_address}."
-            )
-            return False
-
-        _rate_limiter.acquire()
-
-        try:
-            self._ensure_connection()
-        except Exception as e:
-            log.error(f"Failed to (re)connect to SMTP server: {e}")
-            self._close()
-            _record_smtp_failure()
-            return False
-
-        try:
-            result = _perform_smtp_send(self._smtp, email_address, em, subject)
-        except EmailRecipientInvalidError:
-            # Permanent per-recipient failure; connection itself is still fine to reuse.
-            raise
-
-        if result:
-            _record_smtp_success()
-            _record_daily_send()
-        else:
-            # Don't trust the connection's state after a transient failure; force
-            # a reconnect on the next send rather than risk reusing a broken socket.
-            _record_smtp_failure()
-            self._close()
-        return result
+        return self._deliver(
+            email_address, em, subject, keep_free=PRIMARY_SMTP_AUTH_RESERVE
+        )
 
     def close(self):
-        """Closes the underlying connection, if open. Call on worker shutdown."""
-        self._close()
+        """Closes the underlying connections, if open. Call on worker shutdown."""
+        for provider in list(self._connections):
+            self._close(provider)
