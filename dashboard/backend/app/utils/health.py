@@ -249,8 +249,7 @@ def texts(log, conn, limits, now):
     def sends(since):
         return rows(
             conn,
-            "SELECT COUNT(*) AS count, COALESCE(SUM(kind = 'alert'), 0) AS alerts, "
-            "COALESCE(SUM(kind = 'code'), 0) AS codes, "
+            "SELECT COALESCE(SUM(kind = 'alert'), 0) AS alerts, "
             "COALESCE(SUM(cost), 0) / 1000000.0 AS dollars, MIN(sent_at) AS first_at "
             "FROM sms_sends WHERE sent_at > ?",
             (since,),
@@ -270,8 +269,8 @@ def texts(log, conn, limits, now):
 
     day, week = sends(now - DAY), sends(now - 7 * DAY)
     per_day = 0
-    if week["count"]:
-        per_day = week["count"] / max((now - week["first_at"]) / DAY, 1)
+    if week["alerts"]:
+        per_day = week["alerts"] / max((now - week["first_at"]) / DAY, 1)
     days_left = texts_left / per_day if per_day else None
 
     limit = int(limits["SMS_DAILY_LIMIT_ALL"])
@@ -307,12 +306,7 @@ def texts(log, conn, limits, now):
         "spent": spent,
         "texts_left": texts_left,
         "days_left": days_left,
-        "last_24h": {
-            "alerts": day["alerts"],
-            "alert_limit": limit,
-            "codes": day["codes"],
-            "code_limit": int(limits["SMS_SIGN_IN_LIMIT_ALL"]),
-        },
+        "last_24h": {"alerts": day["alerts"], "alert_limit": limit},
         "per_day": _texts_per_day(conn, now),
         "only_by_text": waiting,
         "problem_count": len(problems),

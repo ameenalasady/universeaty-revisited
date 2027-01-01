@@ -76,13 +76,8 @@ BALANCE_RE = re.compile(
     r"Text alerts: Twilio balance \$(-?[\d.]+), \$([\d.]+) of \$([\d.]+) counted"
 )
 TEXTS_PAUSED_RE = re.compile(r"Text alerts are paused for (\d+) seconds")
-TEXT_RESULT_RE = re.compile(
-    r"(?:Text to (?P<alert>\*{3}\d\d) for requests .*|Code to (?P<code>\*{3}\d\d)): "
-    r"(?P<outcome>[A-Z_]+)\."
-)
-TEXT_NOT_SENT_RE = re.compile(
-    r"(?:Text not sent|Code not sent to (?P<code>\*{3}\d\d)): (?P<reason>.+)\."
-)
+TEXT_RESULT_RE = re.compile(r"Text to (\*{3}\d\d) for requests .*: ([A-Z_]+)\.")
+TEXT_NOT_SENT_RE = re.compile(r"Text not sent: (.+)\.")
 NUMBER_REMOVED_RE = re.compile(r"(\*{3}\d\d) was removed from its watches: (.+)\.")
 
 
@@ -118,7 +113,7 @@ class Problem(NamedTuple):
 
 class TextProblem(NamedTuple):
     at: float
-    kind: str  # "alert", "code" or "removed"
+    kind: str  # "alert" or "removed"
     to: str | None
     reason: str
 
@@ -251,17 +246,10 @@ class LogStats:
         elif match := TEXTS_PAUSED_RE.match(message):
             self.texts_paused_until = at + int(match[1])
         elif match := TEXT_RESULT_RE.match(message):
-            if match["outcome"] != "ACCEPTED":
-                kind = "code" if match["code"] else "alert"
-                to = match["code"] or match["alert"]
-                self.text_problems.append(TextProblem(at, kind, to, match["outcome"]))
+            if match[2] != "ACCEPTED":
+                self.text_problems.append(TextProblem(at, "alert", match[1], match[2]))
         elif match := TEXT_NOT_SENT_RE.match(message):
-            # Anyone can enter a number that isn't on a watch, so that is no problem
-            if match["reason"] != "NO_WATCHES":
-                kind = "code" if message.startswith("Code") else "alert"
-                self.text_problems.append(
-                    TextProblem(at, kind, match["code"], match["reason"])
-                )
+            self.text_problems.append(TextProblem(at, "alert", None, match[1]))
         elif match := NUMBER_REMOVED_RE.match(message):
             self.text_problems.append(TextProblem(at, "removed", match[1], match[2]))
         self.texts_active_at = at

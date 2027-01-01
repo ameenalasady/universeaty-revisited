@@ -17,8 +17,8 @@ The first three cards answer whether everything works, and the header names the 
   through the backup now and why, and the last problems.
 - **Texts**: on, paused, out of credit or off, and how many watches can't be alerted because of
   that. A rough number of texts and days left, the Twilio balance and when it was read, the
-  budget, alerts and sign-in codes in 24 hours against their limits, texts per day, and texts
-  that were not accepted.
+  budget, alerts in 24 hours against the limit, texts per day (with the sign-in codes that were
+  texted until January 2027), and texts that were not accepted.
 - **Overview stats**: watches by status, unique users (and how many have only a phone number),
   watched courses, seat snapshots. Pending watches of finished terms are counted as "term
   ended", because their seats aren't checked any more.

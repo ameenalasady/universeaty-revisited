@@ -34,7 +34,7 @@ const REASONS: Record<string, string> = {
 function describeProblem({ kind, to, reason }: TextHealth["problems"][number]): string {
   const why = REASONS[reason] ?? reason;
   if (kind === "removed") return `${to} was removed from its watches: ${why}`;
-  return `${kind === "code" ? "Code" : "Alert"}${to ? ` to ${to}` : ""}: ${why}`;
+  return `Alert${to ? ` to ${to}` : ""}: ${why}`;
 }
 
 function daysLeft(days: number | null): string {
@@ -46,6 +46,7 @@ function daysLeft(days: number | null): string {
 
 function Details({ texts }: { texts: TextHealth }) {
   const day = texts.last_24h;
+  const hadCodes = texts.per_day.some((d) => d.codes > 0);
   return (
     <>
       <Headline
@@ -86,9 +87,6 @@ function Details({ texts }: { texts: TextHealth }) {
         <Row label={<SeriesKey color={ALERT_COLOR}>Alerts</SeriesKey>}>
           {day.alerts} of {day.alert_limit}
         </Row>
-        <Row label={<SeriesKey color={CODE_COLOR}>Sign-in codes</SeriesKey>}>
-          {day.codes} of {day.code_limit}
-        </Row>
       </div>
 
       <div className="flex flex-col gap-1">
@@ -116,10 +114,18 @@ function Details({ texts }: { texts: TextHealth }) {
               />
               <Tooltip content={<ChartTooltip />} cursor={{ fill: "rgba(255,255,255,0.04)" }} />
               <Bar dataKey="alerts" name="Alerts" stackId="texts" fill={ALERT_COLOR} />
-              <Bar dataKey="codes" name="Sign-in codes" stackId="texts" fill={CODE_COLOR} />
+              {hadCodes && (
+                <Bar dataKey="codes" name="Sign-in codes" stackId="texts" fill={CODE_COLOR} />
+              )}
             </BarChart>
           </ResponsiveContainer>
         </div>
+        {hadCodes && (
+          <div className="flex gap-4 text-xs text-muted-foreground">
+            <SeriesKey color={ALERT_COLOR}>Alerts</SeriesKey>
+            <SeriesKey color={CODE_COLOR}>Sign-in codes</SeriesKey>
+          </div>
+        )}
       </div>
 
       <Problems

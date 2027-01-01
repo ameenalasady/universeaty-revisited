@@ -201,7 +201,6 @@ def test_texts_off(backend_log, tmp_path):
 @pytest.mark.parametrize("outcome", Outcome)
 def test_results_of_texts(backend_log, sms, db, outcome):
     request_id = db.watch(phone=OTHER_PHONE)
-    db.watch(phone=PHONE)
     opening = {
         "request_id": request_id,
         "term_id": FALL,
@@ -212,30 +211,35 @@ def test_results_of_texts(backend_log, sms, db, outcome):
     }
     with patch.object(twilio_api, "send_message", return_value=SendResult(outcome)):
         sms._send_alert(OTHER_PHONE, [opening], float("inf"))
-        sms._paused_until = 0
-        sms._send_code(PHONE)
     stats = backend_log()
     found = {(p.kind, p.to, p.reason) for p in stats.text_problems}
     if outcome is Outcome.ACCEPTED:
         assert not found
         return
-    assert {("code", "***23", outcome.name), ("alert", "***99", outcome.name)} <= found
+    assert ("alert", "***99", outcome.name) in found
     removed = outcome in (Outcome.UNSUBSCRIBED, Outcome.BAD_NUMBER)
     assert any(kind == "removed" for kind, _, _ in found) == removed
     paused = outcome in (Outcome.ACCOUNT_PROBLEM, Outcome.UNKNOWN)
     assert bool(stats.texts_paused_until) == paused
 
 
-def test_codes_that_are_not_sent(backend_log, sms, db):
-    with patch.object(
-        twilio_api, "send_message", return_value=SendResult(Outcome.ACCEPTED)
-    ):
-        sms._send_code(PHONE)  # not on a watch, which is no problem
-        db.watch(phone=PHONE)
-        for _ in range(4):
-            sms._send_code(PHONE)
+def test_text_that_is_not_sent(backend_log, sms, db):
+    """Three a day to a number, and this is the fourth."""
+    for section in ("C01", "C02", "C03", "C04"):
+        request_id = db.watch(phone=PHONE, section=section)
+        opening = {
+            "request_id": request_id,
+            "term_id": FALL,
+            "course_code": MATH,
+            "section_key": section,
+            "section_display": section,
+            "open_seats": 1,
+        }
+        result = SendResult(Outcome.ACCEPTED)
+        with patch.object(twilio_api, "send_message", return_value=result):
+            sms._send_alert(PHONE, [opening], float("inf"))
     assert [p[1:] for p in backend_log().text_problems] == [
-        ("code", "***23", "DAILY_LIMIT")
+        ("alert", None, "DAILY_LIMIT")
     ]
 
 
@@ -292,7 +296,7 @@ MESSAGES = (
         "Text alerts: Twilio balance $999.00, $0.00 of $999.00 counted as spent.",
     ),
     ("sms_alerts", "ERROR", "Text alerts are paused for 9999 seconds after a failure."),
-    ("sms_alerts", "INFO", "Code to ***99: REJECTED."),
+    ("sms_alerts", "INFO", "Text to ***99 for requests [1]: REJECTED."),
     ("sms_alerts", "INFO", "Text not sent: DAILY_LIMIT."),
     ("sms_alerts", "INFO", "***99 was removed from its watches: made up."),
 )
