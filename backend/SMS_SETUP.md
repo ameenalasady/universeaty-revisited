@@ -1,6 +1,6 @@
 # Text message setup
 
-Universeaty can send seat alerts by text message, through [Twilio](https://www.twilio.com), as well as an email or in place of it. It is made for using up a fixed amount of Twilio credit: texts are free for users, and they stop by themselves when the credit is nearly gone. Until Twilio is set up, nothing about texts is shown or sent.
+Universeaty can send seat alerts by text message, through [Twilio](https://www.twilio.com), as well as by email. It is made for using up a fixed amount of Twilio credit: texts are free for users, and they stop by themselves when the credit is nearly gone. Until Twilio is set up, nothing about texts is shown or sent.
 
 ## Settings
 
@@ -19,38 +19,42 @@ Set these in `backend/.env` and restart the backend. The first four are required
 | `SMS_TOTAL_LIMIT` | `15` | Alerts to one number, ever, even if it is removed and entered again |
 | `SMS_DAILY_LIMIT_ALL` | `100` | Alerts to everyone together in 24 hours |
 | `SMS_WATCH_LIMIT` | `2` | Active watches that can have the same number |
-| `SMS_SIGN_IN_LIMIT` | `3` | Sign-in codes to one number in 24 hours |
-| `SMS_SIGN_IN_LIMIT_ALL` | `30` | Sign-in codes to everyone together in 24 hours. With `0`, nobody can sign in by phone |
 
-`SMS_CODE_LIMIT` and `SMS_CODE_LIMIT_ALL` aren't used any more. You can delete them.
+`SMS_SIGN_IN_LIMIT`, `SMS_SIGN_IN_LIMIT_ALL`, `SMS_CODE_LIMIT` and `SMS_CODE_LIMIT_ALL` aren't used any more. You can delete them.
 
 ## How it works
 
-- In the Watch popup, people enter an email address, a Canadian mobile number or both. The popup says how many watches can have texts at a time, and the time the number was entered is saved with the watch. Nobody confirms the number, so the limits below also protect people whose number someone else enters.
-- **Both:** the text is sent after the email was accepted. Texts have their own queue, so they can't delay or fail an email.
-- **Only a number:** the text is the alert, and the watch ends once it is sent. While texts are paused, or a daily limit or the credit is used up, the watch stays pending and is tried again later.
-- A number can be on 2 active watches at a time. Further ones are saved by email only, or refused if there is no email address. Watching all sections of a course at once with a number is refused if not all of them have a place, so the popup doesn't ask for a number when there are more than 2. A place is free again after the alert, when the term is over, or when the texts or the watch are stopped, which people can do on the Manage page.
+- In the Watch popup, people enter an email address and, if they want texts too, a Canadian mobile number. The popup says how many watches can have texts at a time, and the time the number was entered is saved with the watch. Nobody confirms the number, so the limits below also protect people whose number someone else enters.
+- The text is sent after the email was accepted. Texts have their own queue, so they can't delay or fail an email.
+- A number can be on 2 active watches at a time. Further ones are saved by email only. Watching all sections of a course at once with a number is refused if not all of them have a place, so the popup doesn't ask for a number when there are more than 2. A place is free again after the alert, when the term is over, or when the texts or the watch are stopped, which people can do on the Manage page.
 - While texts aren't available, the popup asks only for an email address.
 - A number is deleted from a watch when the watch is cancelled, when someone stops its texts on the Manage page or replies STOP, and an hour or two after the alert. The limits are counted from keyed hashes, which are kept.
 - Sections that open together are one text of one segment (136 characters, [Twilio's limit for a Canadian long code](https://www.twilio.com/en-us/guidelines/ca/sms)).
 - Nothing is sent twice. If Twilio doesn't answer, the text may have been sent, so it counts as paid for and isn't repeated.
 
-### Signing in by phone
+### Watches with only a number
 
-- The Manage page takes an email address or a phone number. A number gets a code of 6 digits by text, which works once and for 15 minutes (`AUTH_TOKEN_EXPIRY_MINUTES`). Only a keyed hash of it is stored.
-- A code is only sent to a number that is on a stored watch, now or earlier. The page says "If this number has watches, we've sent it a code" either way, and also when the number has had its codes for the day. The log has the reason, like `Code not sent to ***23: DAILY_LIMIT.`
-- Codes can be tried 5 times per number in 15 minutes, and 10 times per IP address in an hour. An IP address can ask for 5 codes an hour, by text and email together. These limits are in the code, not settings.
-- Someone who signed in by phone sees the watches with that number. They can cancel those without an email address. From the others they can only remove the number: those go on by email, and the address isn't shown.
-- While texts are paused or off, or the codes for everyone are used up, the page asks only for an email address. People who are signed in by phone already stay signed in.
-- If Twilio answers that the number replied STOP or can't get texts, it is removed from its watches, as with an alert.
+Until January 2027 a watch could have a phone number without an email address, and people could sign in to the Manage page with a code by text. Both ended, because they used up the credit, and someone with only a number gets nothing once it is gone. Old watches with only a number go on:
+
+- The text is the alert, and the watch ends once it is sent. While texts are paused, or a limit or the credit is used up, it stays pending and is tried again later.
+- They don't count towards the 2 active watches. If someone also watches the same section with an email address, the number still gets one text for an opening.
+- Nobody can see or cancel them on the site. They end with the alert, with the term, or when the person replies STOP.
+
+This shows how many are left, by term:
+
+```sh
+sqlite3 data/course_watches.db "SELECT term_id, COUNT(*) FROM watch_requests WHERE status = 'pending_text' GROUP BY term_id;"
+```
+
+Once none are left in a term that isn't over, the code for them can be removed. The comment at `PHONE_ONLY_PREFIX` in `request_storage.py` says what belongs to it.
 
 ### What limits the spending
 
-- Alerts and sign-in codes are paid from the same budget, but the other limits are counted for each of them alone.
+- Sign-in codes that were texted until January 2027 still count as spent, but not towards the limits on alerts.
 - Each text is counted in the SQLite database before it is sent, so a restart or several threads can't go over the budget.
 - The real balance is read every 30 minutes. Texts sent since then are subtracted from it. If it can't be read for a day, or not at all after a start, texts pause.
 - When either limit is reached, texts stop and the popup doesn't offer them any more. Emails continue.
-- A reply of STOP removes the number from all its watches, and so does a landline or invalid number, two texts in a row that didn't arrive, or the limit per number. Watches with an email address go on by email, and the others end. The result of a text is looked up before the next one to the same number, so no webhook is needed.
+- A reply of STOP removes the number from all its watches, and so does a landline or invalid number, two texts in a row that didn't arrive, or the limit per number. Watches with an email address go on by email. The result of a text is looked up before the next one to the same number, so no webhook is needed.
 - One IP address can add a phone number to 100 watches a day. This limit is in the code, not a setting.
 - If Twilio refuses the login or the account, texts pause for 15 minutes before the next try.
 
@@ -72,7 +76,7 @@ If you add credit later, raise `SMS_BUDGET_DOLLARS` too. It is a total, not a mo
 
 A Canadian local number that only texts Canadian numbers doesn't need A2P 10DLC registration. That applies to [texts to US numbers](https://www.twilio.com/docs/api/errors/30034), which this backend never sends. Toll-free numbers need a [verification](https://www.twilio.com/en-us/guidelines/ca/sms) first, and aren't accepted in `TWILIO_FROM_NUMBER`.
 
-Canadian carriers filter texts from programs strictly, and Twilio recommends short codes or verified toll-free numbers for them, so some texts may not arrive. That is another reason to enter an email address too.
+Canadian carriers filter texts from programs strictly, and Twilio recommends short codes or verified toll-free numbers for them, so some texts may not arrive. That is another reason why an email address is required.
 
 ### STOP, START and HELP
 
@@ -89,7 +93,7 @@ If something is refused, the log has Twilio's [error code](https://www.twilio.co
 
 ## Turning it off
 
-Remove the `TWILIO_` values and restart. Watches with an email address go on by email. Those with only a number stay pending, in case you turn texts on again. To end them and delete all numbers:
+Remove the `TWILIO_` values and restart. Watches with an email address go on by email. Old ones with only a number stay pending, in case you turn texts on again. To end them and delete all numbers:
 
 ```sh
 sqlite3 data/course_watches.db "UPDATE watch_requests SET status = 'cancelled' WHERE status = 'pending_text'; UPDATE watch_requests SET phone = NULL, phone_agreed_at = NULL;"

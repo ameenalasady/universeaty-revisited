@@ -547,12 +547,10 @@ def test_all_sections_with_a_number(two_each):
     response = ask_for_all(two_each, phone=PHONE, email=STUDENT)
     assert response.status_code == 400
     assert response.json["error"] == (
-        "Texts are limited to 2 active watches. "
-        "Leave out the number, or free a place on the Manage page."
+        "Max 2 active watches with this number. "
+        "Free one on the Manage page, or leave it out."
     )
-    assert str(PhoneWatchLimitError(1)).startswith(
-        "Texts are limited to 1 active watch. "
-    )
+    assert str(PhoneWatchLimitError(1)).startswith("Max 1 active watch with ")
     assert not saved(api.client)
 
     response = ask_for_all(two_each, FULL[:2], phone=PHONE, email=STUDENT)
@@ -788,7 +786,7 @@ def test_signing_in_by_phone_is_refused(http, twilio, path, phone):
     before = whole_database(api.client.db_path)
     response = http.post(path, json={"phone": phone, "token": "123456"})
     assert response.status_code == 400
-    assert response.json["error"].startswith("You can no longer sign in by phone. Use")
+    assert response.json["error"].startswith("Sign in with your email.")
     assert not response.headers.get("Set-Cookie")
     time.sleep(0.05)
     assert not twilio.texts
