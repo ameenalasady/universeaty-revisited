@@ -10,7 +10,8 @@ import SeatStatusBadge from "./SeatStatusBadge";
 
 interface SectionRowProps {
   section: CourseDetailsSection;
-  onWatchClick: (section: CourseDetailsSection) => void;
+  /** Left out when the sections can't be watched, which hides the watch button. */
+  onWatchClick?: (section: CourseDetailsSection) => void;
   isWatchDisabled: boolean;
   isWatchMutationPending: boolean;
   onToggleHistory?: (sectionKey: string) => void;
@@ -86,38 +87,40 @@ const SectionRow: React.FC<SectionRowProps> = ({
               </Tooltip>
             </TooltipProvider>
           )}
-          <TooltipProvider delayDuration={100}>
-            <Tooltip>
-              <TooltipTrigger asChild>
-                {/* Using a span ensures the tooltip works even when the button is disabled */}
-                <span tabIndex={isWatchDisabled ? -1 : 0}>
-                  <Button
-                    variant="outline"
-                    size="icon"
-                    onClick={() => onWatchClick(section)}
-                    disabled={isWatchDisabled}
-                    aria-label={`Watch section ${section.section}`}
-                    className="rounded-lg"
-                  >
-                    <Eye className="h-4 w-4" />
-                  </Button>
-                </span>
-              </TooltipTrigger>
-              <TooltipContent>
-                {(() => {
-                  if (section.open_seats > 0) {
-                    return <p>Section is already open</p>;
-                  }
-                  if (isWatchMutationPending) {
-                    // Check if mutation is pending first when seats are 0
-                    return <p>Submitting watch request...</p>;
-                  }
-                  // If not open and not pending, it's available to watch
-                  return <p>Watch this section</p>;
-                })()}
-              </TooltipContent>
-            </Tooltip>
-          </TooltipProvider>
+          {onWatchClick && (
+            <TooltipProvider delayDuration={100}>
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  {/* Using a span ensures the tooltip works even when the button is disabled */}
+                  <span tabIndex={isWatchDisabled ? -1 : 0}>
+                    <Button
+                      variant="outline"
+                      size="icon"
+                      onClick={() => onWatchClick(section)}
+                      disabled={isWatchDisabled}
+                      aria-label={`Watch section ${section.section}`}
+                      className="rounded-lg"
+                    >
+                      <Eye className="h-4 w-4" />
+                    </Button>
+                  </span>
+                </TooltipTrigger>
+                <TooltipContent>
+                  {(() => {
+                    if (section.open_seats > 0) {
+                      return <p>Section is already open</p>;
+                    }
+                    if (isWatchMutationPending) {
+                      // Check if mutation is pending first when seats are 0
+                      return <p>Submitting watch request...</p>;
+                    }
+                    // If not open and not pending, it's available to watch
+                    return <p>Watch this section</p>;
+                  })()}
+                </TooltipContent>
+              </Tooltip>
+            </TooltipProvider>
+          )}
         </div>
       </TableCell>
     </TableRow>

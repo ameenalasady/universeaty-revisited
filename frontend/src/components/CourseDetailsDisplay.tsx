@@ -91,6 +91,8 @@ export const CourseDetailsDisplay: React.FC = () => {
     return terms.find((t) => t.id === selectedTerm)?.name || "Selected Term";
   }, [terms, selectedTerm]);
 
+  const isTermFinished = !!terms?.find((t) => t.id === selectedTerm)?.finished;
+
   const offering = useMemo(() => {
     if (!courseDetails) return undefined;
     return courseDetails.offering as CourseOffering | undefined;
@@ -311,8 +313,14 @@ export const CourseDetailsDisplay: React.FC = () => {
             ) : (
               <>
                 Sections for <span className="font-semibold">{selectedCourse}</span> in{" "}
-                <span className="font-semibold">{termName}</span>. Click{" "}
-                <Eye className="mx-0.5 inline h-4 w-4 align-[-0.15em]" /> to watch a closed section.
+                <span className="font-semibold">{termName}</span>.
+                {!isTermFinished && (
+                  <>
+                    {" "}
+                    Click <Eye className="mx-0.5 inline h-4 w-4 align-[-0.15em]" /> to watch a
+                    closed section.
+                  </>
+                )}
               </>
             )}
           </CardDescription>
@@ -345,7 +353,7 @@ export const CourseDetailsDisplay: React.FC = () => {
           />
 
           {/* Batch Watch Button */}
-          {closedSections.length > 0 && (
+          {closedSections.length > 0 && !isTermFinished && (
             <div className="flex flex-col justify-between gap-4 rounded-xl border border-border/50 bg-muted/20 p-4 sm:flex-row sm:items-center sm:p-5">
               <div>
                 <p className="text-base font-bold leading-tight">Watch All Sections</p>
@@ -398,7 +406,7 @@ export const CourseDetailsDisplay: React.FC = () => {
                 key={blockType}
                 blockType={blockType}
                 sections={sections}
-                onWatchClick={handleWatchClick}
+                onWatchClick={isTermFinished ? undefined : handleWatchClick}
                 isWatchMutationPending={addWatchMutation.isPending}
                 termId={selectedTerm ?? undefined}
                 courseCode={selectedCourse ?? undefined}
@@ -411,9 +419,9 @@ export const CourseDetailsDisplay: React.FC = () => {
           <div className="flex gap-3">
             <Info className="mt-0.5 size-4 shrink-0 opacity-60" />
             <p className="leading-relaxed">
-              Seat availability is updated periodically. Notifications are sent when a watched seat
-              becomes available. We track historical trends to help you decide which sections to
-              watch.
+              {isTermFinished
+                ? "This term is over, so its sections can no longer be watched."
+                : "Seat availability is updated periodically. Notifications are sent when a watched seat becomes available. We track historical trends to help you decide which sections to watch."}
             </p>
           </div>
         </CardFooter>
