@@ -547,10 +547,12 @@ def test_all_sections_with_a_number(two_each):
     response = ask_for_all(two_each, phone=PHONE, email=STUDENT)
     assert response.status_code == 400
     assert response.json["error"] == (
-        "You can have 2 active watches with texts. "
+        "Texts are limited to 2 active watches. "
         "Leave out the number, or free a place on the Manage page."
     )
-    assert str(PhoneWatchLimitError(1)).startswith("You can have 1 active watch with ")
+    assert str(PhoneWatchLimitError(1)).startswith(
+        "Texts are limited to 1 active watch. "
+    )
     assert not saved(api.client)
 
     response = ask_for_all(two_each, FULL[:2], phone=PHONE, email=STUDENT)

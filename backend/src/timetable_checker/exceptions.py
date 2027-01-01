@@ -32,9 +32,10 @@ class PhoneWatchLimitError(InvalidInputError):
     """Error when a number can't be on all watches of a bulk request."""
 
     def __init__(self, limit: int):
+        watches = "watch" if limit == 1 else "watches"
         super().__init__(
-            f"You can have {limit} active watch{'' if limit == 1 else 'es'} with texts. "
-            "Leave out the number, or free a place on the Manage page."
+            f"Max {limit} active {watches} with this number. "
+            "Free one on the Manage page, or leave it out."
         )
 
 

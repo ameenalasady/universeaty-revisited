@@ -1604,9 +1604,7 @@ def refuse_sign_in_by_phone():
     """
     if "phone" in request.json and not request.json.get("email"):
         return jsonify(
-            {
-                "error": "You can no longer sign in by phone. Use your email address. To stop texts, reply STOP to one."
-            }
+            {"error": "Sign in with your email. To stop texts, reply STOP to one."}
         ), 400
 
 
