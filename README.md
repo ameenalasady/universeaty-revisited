@@ -27,7 +27,7 @@ The process is designed to be simple and intuitive. Universeaty acts as your per
 *   **Batch Course Watching:** Interested in an entire course? Watch all closed sections (lectures, labs, tutorials) with a single click.
 *   **Smart Search & Filters:** Quickly navigate through hundreds of courses with a responsive search interface and term-based filtering.
 *   **Mobile-First Design:** A fully responsive UI polished for both desktop and mobile devices, allowing you to monitor courses on the go.
-*   **Privacy-Conscious:** Your email is used solely for sending notifications and authentication links. It is never shared or used for marketing.
+*   **Privacy-Conscious:** Your email address is used only for seat alerts and sign-in emails, which are delivered through email providers such as Gmail. It is never sold or used for marketing.
 
 ## Important — MyTimetable login
 

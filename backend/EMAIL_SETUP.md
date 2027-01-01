@@ -1,57 +1,66 @@
 # Email setup
 
-Universeaty sends two kinds of email: seat alerts and access codes. By default both go through the Gmail account in `EMAIL_SENDER` and `PASSWORD`. You can add a primary SMTP provider, so that emails come from your own domain, and keep Gmail as the backup. Without the settings below nothing changes.
+Universeaty sends two kinds of email: seat alerts and access codes. By default both go through the Gmail account in `EMAIL_SENDER` and `PASSWORD`. You can add a primary SMTP provider, so that emails come from your own domain, and keep Gmail as the backup.
 
-The steps use [Brevo](https://www.brevo.com)'s free plan (300 emails a day) as the example. Any provider with SMTP over TLS works.
+The steps use [Resend](https://resend.com)'s free plan as the example: 100 emails a day, 3,000 a month, and no open or click tracking unless you turn it on. Any provider with SMTP over TLS works.
 
 ## Settings
 
 Set these in `backend/.env`. The first four are required together. If some are missing or a value is invalid, the backend logs a warning at startup and sends everything through Gmail.
 
-| Variable | Brevo value | Meaning |
+| Variable | Resend value | Meaning |
 | --- | --- | --- |
-| `PRIMARY_SMTP_HOST` | `smtp-relay.brevo.com` | SMTP server |
-| `PRIMARY_SMTP_USERNAME` | the SMTP login, often `...@smtp-brevo.com` | Login, not the sender address |
-| `PRIMARY_SMTP_PASSWORD` | the SMTP key | Not an API key |
+| `PRIMARY_SMTP_HOST` | `smtp.resend.com` | SMTP server |
+| `PRIMARY_SMTP_USERNAME` | `resend` | Always this word |
+| `PRIMARY_SMTP_PASSWORD` | the API key | Starts with `re_` |
 | `PRIMARY_SMTP_SENDER` | `alerts@universeaty.ca` | From address, without a display name |
 | `PRIMARY_SMTP_PORT` | `587` (default) or `465` | 465 uses TLS from the start, any other port must offer STARTTLS |
-| `PRIMARY_SMTP_DAILY_LIMIT` | `300` (default) | Most emails to send through it in any 24 hours |
-| `PRIMARY_SMTP_AUTH_RESERVE` | `30` (default) | Part of the limit that only access codes may use |
+| `PRIMARY_SMTP_DAILY_LIMIT` | `100` (default) | Most emails to send through it per day, in UTC |
+| `PRIMARY_SMTP_AUTH_RESERVE` | `20` (default) | Part of the limit that only access codes may use |
 | `EMAIL_REPLY_TO` | optional | Reply-To address on all emails, including those sent through Gmail |
 
 Keep `EMAIL_SENDER` and `PASSWORD` set. The backup needs them, and the API turns off new watches without them.
 
 ## How it works
 
-- Seat alerts use the primary provider until only the reserve is left (270 emails with the defaults), and access codes until the full limit. After that, emails go through Gmail.
-- The limit covers a rolling 24 hours rather than a calendar day, because Brevo doesn't say when its day starts. The count is kept in the SQLite database, so a restart doesn't reset it. It only knows about emails sent by this backend, so lower the limit if you also send from the same Brevo account in other ways.
-- If the primary provider can't be reached, or refuses the login, sender, quota or message, the same email goes through Gmail straight away. Only a reply that is clearly about the recipient's address counts as a bad recipient, which ends the watch.
+- Seat alerts use the primary provider until only the reserve is left (80 emails with the defaults), and access codes until the full limit. After that, emails go through Gmail until midnight UTC.
+- The count is kept in the SQLite database, so a restart doesn't reset it. It only knows about emails sent by this backend.
+- If the provider says that its daily or monthly quota is used up, emails go through Gmail and the provider is tried again after 15 minutes. This also covers Resend's monthly limit, which isn't counted here.
+- If the provider can't be reached, or refuses the login, sender or message, the same email goes through Gmail straight away. Only a reply that is clearly about the recipient's address counts as a bad recipient, which ends the watch.
 - If the connection drops after the message was handed over but before the provider confirmed it, the email is also sent through Gmail. It may then arrive twice, which is better than a lost alert.
 - After repeated failures a provider is paused for a few minutes (`SMTP_CIRCUIT_FAILURE_THRESHOLD`, `SMTP_CIRCUIT_COOLDOWN_SECONDS`). The other one keeps working.
+- If Gmail's own sending limit is reached and nothing else can send, watches stay active and Gmail is tried again every 15 minutes.
 
-## Setting up Brevo
+## Setting up Resend
 
-1. **Create a free account** at [brevo.com](https://www.brevo.com) and complete the profile. Brevo has to approve an account before it can send.
-2. **Authenticate the domain.** Open Settings > Senders, Domains, IPs > Domains and add your domain. Brevo then either signs in to Cloudflare and adds the DNS records for you, or shows them to copy. To add them yourself, open the domain in Cloudflare, go to DNS > Records, and create each record exactly as shown:
-   - **Brevo code** (TXT): proves that you own the domain.
-   - **DKIM** (two CNAME records, or one TXT): signs the emails. Set CNAME records to "DNS only" (proxy off), and turn off CNAME flattening for them.
-   - **DMARC** (TXT at `_dmarc`): start with `v=DMARC1; p=none; rua=mailto:rua@dmarc.brevo.com`. A domain must have only one DMARC record, so edit the existing one if there is one.
-   - **SPF**: nothing to add. The free plan uses Brevo's shared servers, where SPF passes through Brevo's own domain, and DMARC passes through DKIM. Leave any SPF record you already have as it is.
+1. **Create an account** at [resend.com/signup](https://resend.com/signup). Free accounts can send right away, without an approval step.
+2. **Add the domain.** On the [Domains page](https://resend.com/domains), select **Add Domain**, enter `universeaty.ca`, and pick the region closest to your users (`us-east-1` for Ontario). See [Root domain or subdomain](#root-domain-or-subdomain) below. Leave receiving and tracking off.
+3. **Add the DNS records.** The quickest way is **Sign in to Cloudflare** on the domain's page in Resend, which adds them for you. To do it by hand, open the domain in Cloudflare, go to the DNS records, and copy each record from the **Records** tab in Resend. The names are relative to your domain, so enter `send`, not `send.universeaty.ca`.
 
-   Then select the option to authenticate the domain. DNS changes can take up to 48 hours.
-3. **Add the sender** `alerts@<your domain>` under Senders on the same page. Do this after authenticating the domain, so that it is verified automatically. Nothing needs to receive mail at that address, but replies to it are lost unless you set one up or use `EMAIL_REPLY_TO`.
-4. **Create an SMTP key** under Settings > SMTP & API > SMTP. Use the standard type with no expiry date. Brevo shows the key only once. The SMTP login is on the same page. Brevo turns off keys that haven't sent anything for 90 days.
-5. **Check authorized IPs.** If blocking of unknown IP addresses is on for SMTP keys (Settings > Security > Authorized IPs), add the server's public IP address. Otherwise Brevo answers with error 525 and everything goes through Gmail.
-6. **Set the variables** in `backend/.env` and restart the backend.
-7. **Check it.** The log should say `Sending emails through smtp-relay.brevo.com as ...` at startup. Request an access code for a Gmail address: the log line for it should end in `via smtp-relay.brevo.com`. In Gmail, open the email, choose ⋮ > "Show original", and check that SPF, DKIM and DMARC all say PASS and that DKIM names your own domain.
+   | Type | Name | Content | Other |
+   | --- | --- | --- | --- |
+   | `TXT` | `resend._domainkey` | the DKIM key, starting with `p=` | |
+   | `MX` | `send` | like `feedback-smtp.us-east-1.amazonses.com` | Priority `10` |
+   | `TXT` | `send` | like `v=spf1 include:amazonses.com ~all` | |
 
-After a few weeks without problems you can move DMARC from `p=none` to `p=quarantine`. Any other service that sends from your domain must pass DMARC by then too. The Gmail backup isn't affected, since its emails come from the Gmail address.
+   Newer domains may show two `CNAME` records, for `send` and `rsend`, instead of the last two. Add both and set their proxy status to **DNS only**. What Resend shows always wins over this table. None of these records change your domain's existing email.
+4. **Verify.** Select **Verify DNS Records** in Resend. It often takes about 15 minutes, and at most 72 hours.
+5. **Add a DMARC record** in Cloudflare, unless the domain already has one: type `TXT`, name `_dmarc`, content `v=DMARC1; p=none;`. To get reports, add `rua=mailto:` and an address that can receive email, preferably at the same domain.
+6. **Create an API key** on the [API Keys page](https://resend.com/api-keys). Choose **Sending access** and restrict it to your domain. Resend shows the key only once.
+7. **Set the variables** in `backend/.env` and restart the backend. The log should say `Sending emails through smtp.resend.com as ...`.
+8. **Check it.** Request an access code for a Gmail address. The log line for it should end in `via smtp.resend.com`. In Gmail, open the email, choose ⋮ > **Show original**, and check that SPF, DKIM and DMARC all say PASS and that DKIM names your domain.
 
-## Good to know about Brevo's free plan
+After a few weeks of DMARC passing for everything your domain sends, change `p=none` to `p=quarantine`. The Gmail backup isn't affected, since its emails come from the Gmail address.
 
-- **Over the limit:** Brevo doesn't refuse extra transactional emails. It holds up to 1,000 of them in a queue and drops the rest, so an alert could arrive hours late without an error. That is why the limit is counted here.
-- **Tracking:** Brevo adds an open-tracking pixel and rewrites links to count clicks, including the sign-in link in access code emails. Turning this off completely is reserved for Enterprise customers. Other plans can make it anonymous under Settings > Automations > Transactional emails > Tracking.
-- **Branding:** Brevo says its logo always appears in the footer of emails from the free plan. It doesn't say whether that includes transactional emails sent over SMTP, so look at the first test email.
-- **Blocked addresses:** Brevo finds out that an address doesn't exist only after accepting the email. It then blocks that address and silently drops later emails to it, while this backend counts them as sent. Check Settings > Transactional emails > Blocked or Unsubscribed contacts if a student says nothing arrives.
+### Root domain or subdomain
 
-Sources: [SMTP settings](https://help.brevo.com/hc/en-us/articles/7924908994450-Send-transactional-emails-using-Brevo-SMTP), [SMTP keys](https://help.brevo.com/hc/en-us/articles/7959631848850-Create-and-manage-your-SMTP-keys), [SMTP errors](https://help.brevo.com/hc/en-us/articles/115000188150-Troubleshooting-Issues-with-Brevo-SMTP), [domain authentication](https://help.brevo.com/hc/en-us/articles/12163873383186-Authenticate-your-domain-with-Brevo-Brevo-code-DKIM-DMARC), [domain setup](https://help.brevo.com/hc/en-us/articles/35337929909778-Set-up-your-domain-in-Brevo), [free plan limits](https://help.brevo.com/hc/en-us/articles/208580669-FAQs-What-are-the-limits-of-the-Free-plan), [blocked contacts](https://help.brevo.com/hc/en-us/articles/5311015528594-View-your-blocklisted-contacts-unsubscriptions-complaints-hard-bounces), [senders](https://help.brevo.com/hc/en-us/articles/208836149-Create-a-new-sender-From-name-and-From-email), [logo](https://help.brevo.com/hc/en-us/articles/209429285-Will-my-contacts-know-that-I-m-using-Brevo), [anonymous tracking](https://help.brevo.com/hc/en-us/articles/11643306229906-Can-I-anonymize-the-tracking-of-opens-and-clicks-for-my-emails), [turning tracking off](https://community.brevo.com/t/no-way-to-disable-by-option-tracking-in-transactional-e-mail/201/28).
+Resend recommends sending from a subdomain, such as `alerts@mail.universeaty.ca`, so that different kinds of email don't share a reputation. Universeaty only sends emails that people asked for, so there is nothing to separate, and `alerts@universeaty.ca` is easier to recognise. We use the root domain. If you also send newsletters or personal email from your domain, use a subdomain. You then have to add that subdomain in Resend, and `PRIMARY_SMTP_SENDER` must be an address on it.
+
+## Good to know about Resend
+
+- **Received emails count** towards the daily and monthly quota, so leave receiving off.
+- **Suppressed addresses:** when an email bounces for good or someone marks it as spam, Resend skips later emails to that address. This backend may still count them as sent. Check the [suppression list](https://resend.com/emails/suppressions) if a student says nothing arrives.
+- **Bounce and spam rates** must stay under 4% and 0.08%. Resend can pause an account above that. Emails then go through Gmail.
+- **Storage:** Resend keeps the content of sent emails for 30 days.
+
+Sources, all from Resend's documentation: [SMTP](https://resend.com/docs/send-with-smtp), [adding a domain](https://resend.com/docs/add-a-domain), [Cloudflare](https://resend.com/docs/guides/dns/cloudflare), [return path](https://resend.com/docs/dashboard/domains/custom-return-path), [subdomains](https://resend.com/docs/dashboard/domains/introduction), [DMARC](https://resend.com/docs/dashboard/domains/dmarc), [API keys](https://resend.com/docs/create-an-api-key), [quotas and limits](https://resend.com/docs/knowledge-base/account-quotas-and-limits), [tracking](https://resend.com/docs/dashboard/domains/tracking), [suppressions](https://resend.com/docs/dashboard/emails/email-suppressions).
