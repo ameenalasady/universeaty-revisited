@@ -48,6 +48,7 @@ from .exceptions import (
     TermNotFoundError,
 )
 from .request_storage import RequestStorage
+from .sms_alerts import SmsAlerts
 from .terms import is_term_finished
 from .timetable_fetcher import (
     SectionInfo,
@@ -166,6 +167,7 @@ class McMasterTimetableClient:
         # Initialize sub-components
         self.fetcher = TimetableFetcher(base_url=self.base_url)
         self.storage = RequestStorage(db_path=self.db_path)
+        self.sms = SmsAlerts(db_path=self.db_path)
 
         # Internal data caches (managed by this orchestrator)
         self.terms: list[TermInfo] = []
@@ -1044,6 +1046,7 @@ class McMasterTimetableClient:
             t.start()
             self._worker_threads.append(t)
         log.info(f"Started {self.num_worker_threads} background email worker threads.")
+        self.sms.start()
         # --- Notification worker threads ---
 
     def _term_course_update_loop(self, interval: int, double_check_delay_s: int):
@@ -1461,6 +1464,7 @@ class McMasterTimetableClient:
             log.info(
                 f"Notification worker: marked request {req_ids[0]} as notified{others}."
             )
+            self.sms.alert(email, openings)
         elif email_utils.is_sending_limit_reached():
             # Not about this alert, so it doesn't use up the requests' attempts
             log.warning(
@@ -1495,5 +1499,6 @@ class McMasterTimetableClient:
         for t in self._worker_threads:
             if t.is_alive():
                 t.join(timeout=10)
+        self.sms.stop()
 
         log.info("Client shutdown complete.")

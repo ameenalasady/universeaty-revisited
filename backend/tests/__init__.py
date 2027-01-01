@@ -16,6 +16,8 @@ sys.path.insert(
 )
 os.environ.setdefault("JWT_SECRET_KEY", "test-secret")
 os.environ.setdefault("ADMIN_API_KEY", "test-admin-key")
+for name in [name for name in os.environ if name.startswith(("TWILIO_", "SMS_"))]:
+    del os.environ[name]
 
 _connect = sqlite3.connect
 _import_db = os.path.join(tempfile.mkdtemp(), "import.db")
@@ -24,10 +26,12 @@ with (
     patch("requests.Session.request", side_effect=ConnectionError("no network")),
     patch("sqlite3.connect", lambda _path, **kw: _connect(_import_db, **kw)),
 ):
-    from timetable_checker import api, terms
+    from timetable_checker import api, terms, twilio_api
 
 if api.client:
     api.client.shutdown_event.set()  # ends its background checks
+
+twilio_api.API_URL = "http://127.0.0.1:9"  # nothing listens there; never the real one
 
 # The terms in the tests aren't finished on this day, whenever the tests are run
 terms._now = lambda: datetime(2026, 12, 1, tzinfo=UTC)

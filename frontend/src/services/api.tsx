@@ -517,3 +517,44 @@ export const stopAlerts = async (token: string): Promise<{ message: string }> =>
   });
   return handleResponse<{ message: string }>(response);
 };
+
+// === Text Message Alerts ===
+
+export interface SmsStatus {
+  /** "off" means this server doesn't send texts; nothing else is set then. */
+  status: "off" | "available" | "used_up" | "paused";
+  phone?: {
+    last_digits: string;
+    enabled: boolean;
+    off_reason: "user" | "stopped" | "undeliverable" | null;
+  } | null;
+  /** Last digits of a number that still has to be confirmed */
+  code_sent_to?: string | null;
+  daily_limit?: number;
+  total_limit?: number;
+  texts_left?: number;
+}
+
+const smsRequest = async (method: string, path = "", body?: object): Promise<SmsStatus> => {
+  const response = await fetch(`${API_BASE_URL}/user/sms${path}`, {
+    method,
+    credentials: "include", // Needed to send the HTTPOnly cookie
+    ...(body && {
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }),
+  });
+  return handleResponse<SmsStatus>(response);
+};
+
+export const getSmsStatus = () => smsRequest("GET");
+
+/** Call only after showing the terms: `agreed` is recorded as the person's consent. */
+export const requestSmsCode = (phone: string) =>
+  smsRequest("POST", "/code", { phone, agreed: true });
+
+export const confirmSmsCode = (code: string) => smsRequest("POST", "/confirm", { code });
+
+export const setSmsEnabled = (enabled: boolean) => smsRequest("PUT", "", { enabled });
+
+export const removeSmsNumber = () => smsRequest("DELETE");

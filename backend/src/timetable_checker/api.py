@@ -90,6 +90,7 @@ try:
         TermNotFoundError,
         TimetableCheckerBaseError,
     )
+    from .sms_alerts import SmsError
     from .terms import is_term_finished
     from .timetable_client import McMasterTimetableClient
 except ImportError as e:
@@ -1672,6 +1673,86 @@ def cancel_user_watch(request_id):
     if active_client.storage.cancel_request(g.user_email, request_id):
         return jsonify({"message": "Watch request cancelled."}), 200
     return jsonify({"error": "Failed to cancel request or request not found."}), 404
+
+
+# --- Text Message Alerts ---
+
+
+@app.errorhandler(SmsError)
+def handle_sms_error(error):
+    """Tells the person why something about their text alerts didn't work."""
+    return jsonify({"error": str(error)}), error.status
+
+
+@app.route("/user/sms", methods=["GET"])
+@require_jwt_auth
+def get_sms_status():
+    """
+    Returns whether text alerts are available and the user's own settings, with only the
+    last digits of their number. {"status": "off"} if this server doesn't send texts.
+    """
+    active_client = get_client_or_abort()
+    if isinstance(active_client, tuple):
+        return active_client
+    return jsonify(active_client.sms.status(g.user_email)), 200
+
+
+@app.route("/user/sms/code", methods=["POST"])
+@require_jwt_auth
+@limiter.limit("5 per hour")
+def request_sms_code():
+    """
+    Texts a confirmation code to the number in "phone". "agreed" has to be true: it
+    stands for the terms shown next to the button, and when it was given is stored.
+    """
+    active_client = get_client_or_abort()
+    if isinstance(active_client, tuple):
+        return active_client
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict) or data.get("agreed") is not True:
+        return jsonify({"error": "Please agree to get texts first."}), 400
+    active_client.sms.request_code(g.user_email, data.get("phone"))
+    return jsonify(active_client.sms.status(g.user_email)), 200
+
+
+@app.route("/user/sms/confirm", methods=["POST"])
+@require_jwt_auth
+@limiter.limit("10 per hour")
+def confirm_sms_code():
+    """Turns texts on if "code" is the one that was sent."""
+    active_client = get_client_or_abort()
+    if isinstance(active_client, tuple):
+        return active_client
+    data = request.get_json(silent=True)
+    code = data.get("code") if isinstance(data, dict) else None
+    active_client.sms.confirm(g.user_email, code)
+    return jsonify(active_client.sms.status(g.user_email)), 200
+
+
+@app.route("/user/sms", methods=["PUT"])
+@require_jwt_auth
+def set_sms_enabled():
+    """Turns texts on or off for the user's confirmed number."""
+    active_client = get_client_or_abort()
+    if isinstance(active_client, tuple):
+        return active_client
+    data = request.get_json(silent=True)
+    enabled = data.get("enabled") if isinstance(data, dict) else None
+    if not isinstance(enabled, bool):
+        return jsonify({"error": "'enabled' must be true or false."}), 400
+    active_client.sms.set_enabled(g.user_email, enabled)
+    return jsonify(active_client.sms.status(g.user_email)), 200
+
+
+@app.route("/user/sms", methods=["DELETE"])
+@require_jwt_auth
+def remove_sms_number():
+    """Deletes the user's number, confirmed or not."""
+    active_client = get_client_or_abort()
+    if isinstance(active_client, tuple):
+        return active_client
+    active_client.sms.remove(g.user_email)
+    return jsonify(active_client.sms.status(g.user_email)), 200
 
 
 # --- Stop Link (no login) ---
