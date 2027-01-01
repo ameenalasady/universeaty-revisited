@@ -274,6 +274,11 @@ export const ManageWatches: React.FC = () => {
                   Paste your code — spaces are removed automatically
                 </p>
               </div>
+              <p className="rounded-lg border border-border/50 bg-muted/20 px-4 py-3 text-center text-sm leading-relaxed text-muted-foreground">
+                <span className="font-semibold text-foreground">Can&apos;t find the email?</span>{" "}
+                Check your spam folder and mark it as &ldquo;Not spam&rdquo; so you don&apos;t miss
+                future seat alerts.
+              </p>
               <Button
                 type="submit"
                 className="w-full h-12 rounded-lg font-bold"
