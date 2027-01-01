@@ -26,9 +26,10 @@ The process is designed to be simple and intuitive. Universeaty acts as your per
 *   **Passwordless Dashboard:** Securely manage all your active watches in one place. No passwords required—just a one-click login link sent to your email.
 *   **Batch Course Watching:** Interested in an entire course? Watch all closed sections (lectures, labs, tutorials) with a single click.
 *   **Combined Alerts:** Sections that open at the same time arrive in one email, and every alert has a link to stop them all without logging in.
+*   **Optional Text Alerts:** When they are available, you can add a Canadian mobile number on the Manage page and get a text as well as the email.
 *   **Smart Search & Filters:** Quickly navigate through hundreds of courses with a responsive search interface and term-based filtering.
 *   **Mobile-First Design:** A fully responsive UI polished for both desktop and mobile devices, allowing you to monitor courses on the go.
-*   **Privacy-Conscious:** Your email address is used only for seat alerts and sign-in emails, which are delivered through email providers such as Gmail. It is never sold or used for marketing.
+*   **Privacy-Conscious:** Your email address is used only for seat alerts and sign-in emails, which are delivered through email providers such as Gmail. If you add a phone number for text alerts, it is used only for those and sent through Twilio, and removing it deletes it from our database. Neither is ever sold or used for marketing.
 
 ## Important — MyTimetable login
 
@@ -60,6 +61,8 @@ A high-performance Flask API designed for reliability and scale.
 *   **Core Logic:** Multi-threaded scraper that periodically fetches data from McMaster's official timetable, compares it against active watches, and dispatches alerts.
 
 Emails are sent through a Gmail account by default. To send them from your own domain with a free SMTP provider, and keep Gmail as the backup, see [backend/EMAIL_SETUP.md](backend/EMAIL_SETUP.md).
+
+Text alerts are off by default. To send them from a fixed amount of Twilio credit, see [backend/SMS_SETUP.md](backend/SMS_SETUP.md).
 
 #### CI/CD & Code Quality
 
