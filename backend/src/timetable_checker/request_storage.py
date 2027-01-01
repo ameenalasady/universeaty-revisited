@@ -690,6 +690,33 @@ class RequestStorage:
                             f"Storage: Error closing connection after recording notify attempt: {close_err}"
                         )
 
+    def get_pending_ids(self, request_ids: list[int]) -> set[int]:
+        """
+        Returns which of the given requests are still pending.
+
+        Raises:
+            DatabaseError: If the database can't be read.
+        """
+        if not request_ids:
+            return set()
+        placeholders = ",".join("?" * len(request_ids))
+        with self.db_lock:
+            conn = None
+            try:
+                conn = sqlite3.connect(self.db_path, check_same_thread=False)
+                rows = conn.execute(
+                    f"SELECT id FROM {self.WATCH_REQUESTS_TABLE} WHERE status = ? AND id IN ({placeholders})",
+                    (self.STATUS_PENDING, *request_ids),
+                ).fetchall()
+                return {row[0] for row in rows}
+            except sqlite3.Error as e:
+                raise DatabaseError(
+                    f"Could not check pending requests: {e}", original_exception=e
+                ) from e
+            finally:
+                if conn:
+                    conn.close()
+
     # --- Seat Snapshot Methods ---
 
     def record_seat_snapshots_batch(self, snapshots: list[dict[str, Any]]) -> int:

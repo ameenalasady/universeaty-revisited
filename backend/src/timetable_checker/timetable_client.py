@@ -1,6 +1,7 @@
 # src/timetable_checker/timetable_client.py
 
 import concurrent.futures
+import contextlib
 import copy
 import json
 import logging
@@ -9,6 +10,7 @@ import re
 import threading
 import time
 from collections import defaultdict
+from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
 
@@ -72,6 +74,53 @@ def _format_timeblocks_for_email(timeblocks: list[dict[str, Any]] | None) -> str
     if not grouped:
         return None
     return " | ".join(f"{day} {', '.join(times)}" for day, times in grouped.items())
+
+
+class _AlertBatch:
+    """
+    Collects the openings found in one check cycle and hands them over as one alert per
+    email address.
+
+    Terms are fetched one after another, so an address's alert is handed over as soon as
+    no later term in the cycle has a watch for it, rather than at the end of the cycle.
+    """
+
+    def __init__(
+        self,
+        requests_by_term: list[list[dict[str, Any]]],
+        queue_alert: Callable[[str, list[dict[str, Any]]], set[int]],
+    ):
+        """
+        Args:
+            requests_by_term: The pending requests of each term, in the order the terms
+                              will be checked.
+            queue_alert: Queues one alert and returns the request IDs it took care of.
+        """
+        self._last_term_index = {
+            request["email"]: index
+            for index, requests_in_term in enumerate(requests_by_term)
+            for request in requests_in_term
+        }
+        self._queue_alert = queue_alert
+        self._openings: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        self.queued_ids: set[int] = set()
+
+    def add(self, email: str, opening: dict[str, Any]):
+        self._openings[email].append(opening)
+
+    def send_ready(self, next_term_index: int):
+        """Hands over the alerts that the remaining terms can't add anything to."""
+        for email in list(self._openings):
+            if self._last_term_index[email] < next_term_index:
+                self._send(email)
+
+    def close(self):
+        """Hands over everything that is left."""
+        for email in list(self._openings):
+            self._send(email)
+
+    def _send(self, email: str):
+        self.queued_ids |= self._queue_alert(email, self._openings.pop(email))
 
 
 # --- McMaster Timetable Orchestrator Client Class ---
@@ -555,7 +604,6 @@ class McMasterTimetableClient:
 
         # --- VARIABLES FOR TRACKING STATUS ---
         error_ids: list[int] = []
-        queued_notification_ids: set = set()  # Track IDs handed off to workers
         all_pending_ids_this_cycle = [
             req["id"] for req in pending_requests if isinstance(req.get("id"), int)
         ]
@@ -570,10 +618,22 @@ class McMasterTimetableClient:
         }
         data_found_in_cycle = False
 
-        with concurrent.futures.ThreadPoolExecutor(
-            max_workers=1, thread_name_prefix="DetailFetcher"
-        ) as executor:
-            for term_id, course_codes_set in courses_to_fetch_by_term.items():
+        alerts = _AlertBatch(
+            [requests_by_term.get(term_id, []) for term_id in courses_to_fetch_by_term],
+            self._queue_alert,
+        )
+        # closing() queues the remaining alerts even if something below raises
+        with (
+            contextlib.closing(alerts),
+            concurrent.futures.ThreadPoolExecutor(
+                max_workers=1, thread_name_prefix="DetailFetcher"
+            ) as executor,
+        ):
+            for term_index, (term_id, course_codes_set) in enumerate(
+                courses_to_fetch_by_term.items()
+            ):
+                # Don't make finished alerts wait for this term's fetch
+                alerts.send_ready(term_index)
                 term_requests = requests_by_term.get(term_id, [])
 
                 # CHECK 1: Term validity
@@ -750,78 +810,35 @@ class McMasterTimetableClient:
                             )
                             continue
 
-                        with self._in_flight_lock:
-                            if req_id in self._in_flight_req_ids:
-                                # Already queued/being sent from a previous cycle.
-                                queued_notification_ids.add(req_id)
-                                continue
-                            self._in_flight_req_ids.add(req_id)
-
                         log.info(
-                            f"Open seats ({current_open_seats}) for {course_code}! Queuing email for {email} (ID: {req_id})."
-                        )
-
-                        term_name = current_cached_terms_map.get(term_id, {}).get(
-                            "name", f"Term ID {term_id}"
+                            f"Open seats ({current_open_seats}) for {course_code}! Preparing alert for {email} (ID: {req_id})."
                         )
 
                         try:
-                            # Extract rich section details for the email
-                            email_teacher = (
-                                matched_section.get("teacher")
-                                if matched_section
-                                else None
+                            alerts.add(
+                                email,
+                                {
+                                    "request_id": req_id,
+                                    "course_code": course_code,
+                                    "term_id": term_id,
+                                    "term_name": current_cached_terms_map[term_id].get(
+                                        "name", f"Term ID {term_id}"
+                                    ),
+                                    "section_display": section_display,
+                                    "section_key": section_key,
+                                    "open_seats": current_open_seats,
+                                    "teacher": matched_section.get("teacher"),
+                                    "schedule": _format_timeblocks_for_email(
+                                        matched_section.get("timeblocks")
+                                    ),
+                                    "location": matched_section.get("location"),
+                                    "is_online": bool(
+                                        matched_section.get("attrs", {}).get("ONLN")
+                                    ),
+                                },
                             )
-                            email_location = (
-                                matched_section.get("location")
-                                if matched_section
-                                else None
-                            )
-                            email_schedule = _format_timeblocks_for_email(
-                                matched_section.get("timeblocks")
-                                if matched_section
-                                else None
-                            )
-                            email_is_online = False
-                            if matched_section:
-                                attrs = matched_section.get("attrs", {})
-                                email_is_online = bool(attrs.get("ONLN"))
-
-                            email_content = email_utils.create_notification_email(
-                                course_code=course_code,
-                                term_name=term_name,
-                                term_id=term_id,
-                                section_display=section_display,
-                                section_key=section_key,
-                                open_seats=current_open_seats,
-                                request_id=req_id,
-                                teacher=email_teacher,
-                                schedule=email_schedule,
-                                location=email_location,
-                                is_online=email_is_online,
-                            )
-
-                            if email_content:
-                                subject, html_body, text_body = email_content
-                                task = {
-                                    "email": email,
-                                    "subject": subject,
-                                    "html_body": html_body,
-                                    "text_body": text_body,
-                                    "req_id": req_id,
-                                }
-                                self.notification_queue.put(task)
-                                # IMPORTANT: Track that we handed this off to a worker
-                                queued_notification_ids.add(req_id)
-                            else:
-                                log.error(f"Email generation failed for ID {req_id}")
-                                with self._in_flight_lock:
-                                    self._in_flight_req_ids.discard(req_id)
-
                         except Exception:
-                            log.exception(f"Error queuing notification for ID {req_id}")
-                            with self._in_flight_lock:
-                                self._in_flight_req_ids.discard(req_id)
+                            log.exception(f"Error preparing alert for ID {req_id}")
 
         # --- Zombie Detection ---
         if pending_requests and not data_found_in_cycle:
@@ -840,7 +857,7 @@ class McMasterTimetableClient:
         # We need to update 'last_checked_at' for requests that were checked
         # but are NOT errors and were NOT handed off to the notification queue.
 
-        processed_ids = set(error_ids) | queued_notification_ids
+        processed_ids = set(error_ids) | alerts.queued_ids
         checked_ids_to_update = [
             rid for rid in all_pending_ids_this_cycle if rid not in processed_ids
         ]
@@ -864,6 +881,32 @@ class McMasterTimetableClient:
             log.exception("Error during periodic snapshot cleanup.")
 
         log.info("Finished periodic check for watched courses.")
+
+    def _queue_alert(self, email: str, openings: list[dict[str, Any]]) -> set[int]:
+        """
+        Queues one alert for all of an address's openings, leaving out any request that
+        is already queued or being sent from a previous cycle.
+
+        Returns:
+            The IDs of all the given requests, since each is now with a worker.
+        """
+        with self._in_flight_lock:
+            new_openings = [
+                o for o in openings if o["request_id"] not in self._in_flight_req_ids
+            ]
+            self._in_flight_req_ids.update(o["request_id"] for o in new_openings)
+
+        if new_openings:
+            self.notification_queue.put(
+                {
+                    "email": email,
+                    "openings": new_openings,
+                    "check_time_str": datetime.now(UTC).strftime(
+                        "%Y-%m-%d %H:%M:%S UTC"
+                    ),
+                }
+            )
+        return {o["request_id"] for o in openings}
 
     def _compare_term_lists(self, list1: list[TermInfo], list2: list[TermInfo]) -> bool:
         """Compares two lists of TermInfo dictionaries for equality based on id and name."""
@@ -1263,10 +1306,10 @@ class McMasterTimetableClient:
 
     def _notification_worker(self):
         """
-        Background thread that pulls email tasks from the queue, sends them over
-        a persistent, reused SMTP connection, and updates the database status
-        and backoff bookkeeping for that request.
-        Task shape: {'email': str, 'subject': str, 'html_body': str, 'text_body': str, 'req_id': int}
+        Background thread that pulls alerts from the queue, sends them over a
+        persistent, reused SMTP connection, and updates the database status and backoff
+        bookkeeping of every request in them.
+        Task shape: {'email': str, 'openings': list[dict], 'check_time_str': str}
         """
         sender = email_utils.PersistentSmtpSender()
         try:
@@ -1275,88 +1318,84 @@ class McMasterTimetableClient:
                 if task is None:  # Sentinel value for shutdown
                     self.notification_queue.task_done()
                     break
-                req_id = None
                 try:
-                    if not isinstance(task, dict):
-                        log.error(f"Notification worker received invalid task: {task}")
-                        continue
-
-                    email = task.get("email")
-                    subject = task.get("subject")
-                    html_body = task.get("html_body")
-                    text_body = task.get("text_body")
-                    req_id = task.get("req_id")
-
-                    if not (
-                        email
-                        and subject is not None
-                        and html_body is not None
-                        and text_body is not None
-                        and isinstance(req_id, int)
-                    ):
-                        log.error(
-                            f"Notification worker received incomplete task: {task}"
-                        )
-                        continue
-
-                    success = False
-                    try:
-                        success = sender.send(email, subject, html_body, text_body)
-                    except EmailRecipientInvalidError as invalid_err:
-                        # Permanent failure for this request; mark as error in DB
-                        log.error(
-                            f"Notification worker: invalid email recipient for request {req_id}: {invalid_err}"
-                        )
-                        try:
-                            self.storage.update_request_statuses(
-                                notified_ids=[], error_ids=[req_id], checked_ids=[]
-                            )
-                        except Exception:
-                            log.exception(
-                                f"Notification worker: failed to mark request {req_id} as error in storage."
-                            )
-                        continue
-                    except Exception as send_err:
-                        # Transient send failure; record it for backoff and leave
-                        # request pending (main loop will retry on its own schedule)
-                        log.warning(
-                            f"Notification worker: transient error sending email for request {req_id} to '{email}': {send_err}"
-                        )
-                        self.storage.record_notify_attempt(req_id, success=False)
-                        continue
-
-                    if success:
-                        self.storage.record_notify_attempt(req_id, success=True)
-                        try:
-                            self.storage.update_request_statuses(
-                                notified_ids=[req_id], error_ids=[], checked_ids=[]
-                            )
-                            log.info(
-                                f"Notification worker: marked request {req_id} as notified."
-                            )
-                        except Exception:
-                            log.exception(
-                                f"Notification worker: failed to update storage for notified request {req_id}"
-                            )
-                    else:
-                        log.warning(
-                            f"Notification worker: send failed for request {req_id}, will back off and retry."
-                        )
-                        self.storage.record_notify_attempt(req_id, success=False)
-
+                    self._send_alert(sender, task)
                 except Exception:
                     log.exception("Unexpected error in notification worker loop.")
                 finally:
-                    if isinstance(req_id, int):
-                        with self._in_flight_lock:
-                            self._in_flight_req_ids.discard(req_id)
-                    try:
-                        self.notification_queue.task_done()
-                    except Exception:
-                        # ignore task_done errors
-                        pass
+                    with self._in_flight_lock:
+                        self._in_flight_req_ids.difference_update(
+                            o["request_id"] for o in task["openings"]
+                        )
+                    self.notification_queue.task_done()
         finally:
             sender.close()
+
+    def _send_alert(
+        self, sender: email_utils.PersistentSmtpSender, task: dict[str, Any]
+    ):
+        """
+        Sends one alert and records the outcome for each request in it. If the send
+        fails, they all stay pending and back off, so the next attempt is for all of them.
+        """
+        email = task["email"]
+
+        # Requests can be cancelled while they wait in the queue. This also catches a
+        # request that was notified after the checker read it as pending.
+        pending_ids = self.storage.get_pending_ids(
+            [o["request_id"] for o in task["openings"]]
+        )
+        openings = [o for o in task["openings"] if o["request_id"] in pending_ids]
+        if not openings:
+            log.info("Notification worker: nothing in this alert is pending; skipped.")
+            return
+        req_ids = [o["request_id"] for o in openings]
+
+        email_content = email_utils.create_seat_alert(openings, task["check_time_str"])
+        if not email_content:
+            log.error(f"Email generation failed for requests {req_ids}")
+            return
+        subject, html_body, text_body = email_content
+
+        try:
+            success = sender.send(
+                email,
+                subject,
+                html_body,
+                text_body,
+            )
+        except EmailRecipientInvalidError as invalid_err:
+            # Permanent failure for this address; mark its requests as error in DB
+            log.error(
+                f"Notification worker: invalid email recipient for requests {req_ids}: {invalid_err}"
+            )
+            self.storage.update_request_statuses(
+                notified_ids=[], error_ids=req_ids, checked_ids=[]
+            )
+            return
+        except Exception as send_err:
+            log.warning(
+                f"Notification worker: transient error sending email for requests {req_ids} to '{email}': {send_err}"
+            )
+            success = False
+
+        if success:
+            # Status first: a request left pending would be alerted again
+            self.storage.update_request_statuses(
+                notified_ids=req_ids, error_ids=[], checked_ids=[]
+            )
+            # One line per email, in the wording the dashboard counts sent emails by
+            others = f" (same email: {req_ids[1:]})" if len(req_ids) > 1 else ""
+            log.info(
+                f"Notification worker: marked request {req_ids[0]} as notified{others}."
+            )
+        else:
+            # Leave the requests pending; the check loop retries on its own schedule
+            log.warning(
+                f"Notification worker: send failed for requests {req_ids}, will back off and retry."
+            )
+        for req_id in req_ids:
+            self.storage.record_notify_attempt(req_id, success=success)
 
     def shutdown(self):
         """Gracefully stops all background threads and drains the notification queue."""
