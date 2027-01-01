@@ -1,6 +1,6 @@
 # Text message setup
 
-Universeaty can send a text message next to each seat alert email, through [Twilio](https://www.twilio.com). It is made for using up a fixed amount of Twilio credit: texts are free for users, and they stop by themselves when the credit is nearly gone. Until Twilio is set up, nothing about texts is shown or sent.
+Universeaty can send seat alerts by text message, through [Twilio](https://www.twilio.com), as well as an email or in place of it. It is made for using up a fixed amount of Twilio credit: texts are free for users, and they stop by themselves when the credit is nearly gone. Until Twilio is set up, nothing about texts is shown or sent.
 
 ## Settings
 
@@ -15,27 +15,34 @@ Set these in `backend/.env` and restart the backend. The first four are required
 | `SMS_BUDGET_DOLLARS` | `12` | Most to spend on texts, in total, in US dollars |
 | `SMS_COST_DOLLARS` | `0.02` | What one text is assumed to cost |
 | `SMS_MIN_BALANCE_DOLLARS` | `1` | Texts stop when the real Twilio balance falls below this |
-| `SMS_DAILY_LIMIT` | `3` | Seat alert texts per person in 24 hours |
-| `SMS_TOTAL_LIMIT` | `15` | Seat alert texts per person, ever |
-| `SMS_CODE_LIMIT` | `3` | Confirmation codes in 24 hours, per person and per number |
-| `SMS_CODE_LIMIT_ALL` | `50` | Confirmation codes in 24 hours for everyone together |
+| `SMS_DAILY_LIMIT` | `3` | Texts to one number in 24 hours |
+| `SMS_TOTAL_LIMIT` | `15` | Texts to one number, ever, even if it is removed and entered again |
+| `SMS_DAILY_LIMIT_ALL` | `100` | Texts to everyone together in 24 hours |
+| `SMS_WATCH_LIMIT` | `2` | Active watches that can have the same number |
+
+`SMS_CODE_LIMIT` and `SMS_CODE_LIMIT_ALL` aren't used any more. You can delete them.
 
 ## How it works
 
-- People add a Canadian mobile number on the Manage page after signing in, agree to the terms shown there, and confirm the number with a code sent by text. They can turn texts off or remove the number at any time. Removing it deletes it from the database; the limits are counted from keyed hashes, and the one of the number goes after a day.
-- A text is sent only after the alert's email was accepted and its watches were marked as notified. Until then the alert may be tried again, and each try would be another text to pay for. Texts have their own queue, so they can't delay or fail an email.
+- In the Watch popup, people enter an email address, a Canadian mobile number or both. The terms are next to the phone field, and the time they agreed is saved with the watch. Nobody signs in or confirms a code, so the limits below also protect people whose number someone else enters.
+- **Both:** the text is sent after the email was accepted. Texts have their own queue, so they can't delay or fail an email.
+- **Only a number:** the text is the alert, and the watch ends once it is sent. While texts are paused, or a daily limit or the credit is used up, the watch stays pending and is tried again later.
+- A number can be on 2 active watches at a time. Further ones are saved by email only, or refused if there is no email address. A place is free again after the alert, when the term is over, or when the texts or the watch are stopped.
+- While texts aren't available, the popup asks only for an email address.
+- A number is deleted from a watch when the watch is cancelled, when its owner stops texts on the Manage page or replies STOP, and an hour or two after the alert. The limits are counted from keyed hashes, which are kept.
 - Sections that open together are one text of one segment (136 characters, [Twilio's limit for a Canadian long code](https://www.twilio.com/en-us/guidelines/ca/sms)).
 - Nothing is sent twice. If Twilio doesn't answer, the text may have been sent, so it counts as paid for and isn't repeated.
 
 ### What limits the spending
 
-- Each text is counted in the SQLite database before it is sent, so a restart or several threads can't go over the budget. Confirmation codes count too.
+- Each text is counted in the SQLite database before it is sent, so a restart or several threads can't go over the budget.
 - The real balance is read every 30 minutes. Texts sent since then are subtracted from it. If it can't be read for a day, or not at all after a start, texts pause.
-- When either limit is reached, texts stop, new numbers can't be added, and the Manage page says that texts have run out and emails continue.
-- A reply of STOP turns texts off for that number, and so does a landline or invalid number, or two texts in a row that didn't arrive. The result of a text is looked up before the next one to the same number, so no webhook is needed.
+- When either limit is reached, texts stop and the popup doesn't offer them any more. Emails continue.
+- A reply of STOP removes the number from all its watches, and so does a landline or invalid number, two texts in a row that didn't arrive, or the limit per number. Watches with an email address go on by email, and the others end. The result of a text is looked up before the next one to the same number, so no webhook is needed.
+- One IP address can add a phone number to 100 watches a day. This limit is in the code, not a setting.
 - If Twilio refuses the login or the account, texts pause for 15 minutes before the next try.
 
-A text costs [$0.0083 plus a carrier fee of $0.0064 to $0.0087](https://www.twilio.com/en-us/sms/pricing/ca), so at most $0.017. The default of $0.02 leaves some room, and a budget of $12 gives 600 texts, including confirmation codes. Two costs aren't in the budget, but the balance check covers them: the number's rent of $1.15 a month, and $0.0083 for each text someone sends to your number.
+A text costs [$0.0083 plus a carrier fee of $0.0064 to $0.0087](https://www.twilio.com/en-us/sms/pricing/ca), so at most $0.017. The default of $0.02 leaves some room, and a budget of $12 gives 600 texts. Two costs aren't in the budget, but the balance check covers them: the number's rent of $1.15 a month, and $0.0083 for each text someone sends to your number.
 
 If you add credit later, raise `SMS_BUDGET_DOLLARS` too. It is a total, not a monthly amount.
 
@@ -53,27 +60,27 @@ If you add credit later, raise `SMS_BUDGET_DOLLARS` too. It is a total, not a mo
 
 A Canadian local number that only texts Canadian numbers doesn't need A2P 10DLC registration. That applies to [texts to US numbers](https://www.twilio.com/docs/api/errors/30034), which this backend never sends. Toll-free numbers need a [verification](https://www.twilio.com/en-us/guidelines/ca/sms) first, and aren't accepted in `TWILIO_FROM_NUMBER`.
 
-Canadian carriers filter texts from programs strictly, and Twilio recommends short codes or verified toll-free numbers for them, so some texts may not arrive. Everyone still gets the email.
+Canadian carriers filter texts from programs strictly, and Twilio recommends short codes or verified toll-free numbers for them, so some texts may not arrive. That is another reason the popup recommends an email address too.
 
 ### STOP, START and HELP
 
-Twilio [answers these itself](https://help.twilio.com/articles/223134027-Twilio-support-for-opt-out-keywords-SMS-STOP-filtering-) for local numbers, with nothing to set up. After STOP it refuses further texts with [error 21610](https://www.twilio.com/docs/api/errors/21610), for which it doesn't charge, and the backend turns texts off for that number. To get texts again, the person replies START and turns them on again on the Manage page.
+Twilio [answers these itself](https://help.twilio.com/articles/223134027-Twilio-support-for-opt-out-keywords-SMS-STOP-filtering-) for local numbers, with nothing to set up. After STOP it refuses further texts with [error 21610](https://www.twilio.com/docs/api/errors/21610), for which it doesn't charge, and the backend removes that number from its watches. To get texts again, the person replies START and enters the number in a new watch.
 
 ## Testing it
 
 1. Restart the backend. The log should say `Text alerts are on.`, and then the Twilio balance.
-2. Sign in on the Manage page, add your own number and confirm it with the code. This costs one text.
-3. Watch a full section that is likely to open. When the alert comes, the log shows `Text (alert) to ***23: ACCEPTED.` with the last two digits of your number.
+2. Watch a full section that is likely to open, with your own number in the popup.
+3. When the alert comes, the log shows `Text to ***23 for requests [12]: ACCEPTED.` with the last two digits of your number.
 4. Check the text under **Monitor** > **Logs** > **Messaging** in the Console. It should be `Delivered` and one segment.
 
 If something is refused, the log has Twilio's [error code](https://www.twilio.com/docs/api/errors). The usual ones are 20003 (wrong key or Account SID), 21608 (trial account or no approved profile), 21408 (Canada is turned off in geo permissions) and 21606 (the number can't send texts).
 
 ## Turning it off
 
-Remove the `TWILIO_` values and restart. Saved numbers stay in the database. To delete them:
+Remove the `TWILIO_` values and restart. Watches with an email address go on by email. Those with only a number stay pending, in case you turn texts on again. To end them and delete all numbers:
 
 ```sh
-sqlite3 data/course_watches.db "DELETE FROM sms_phones; DELETE FROM sms_codes;"
+sqlite3 data/course_watches.db "UPDATE watch_requests SET status = 'cancelled' WHERE status = 'pending_text'; UPDATE watch_requests SET phone = NULL, phone_agreed_at = NULL;"
 ```
 
 Release the number in the Console to stop its rent. Twilio keeps its own log of the texts it sent, including the numbers.

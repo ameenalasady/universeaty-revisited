@@ -6,6 +6,7 @@ import {
   UserWatch,
   addWatchRequest,
   getAuthStatus,
+  stopTexts,
 } from "../services/api";
 import { useTerms } from "../hooks/useCourseData";
 import { toast } from "sonner";
@@ -90,6 +91,17 @@ export const WatchDashboard: React.FC = () => {
     },
   });
 
+  const stopTextsMutation = useMutation({
+    mutationFn: stopTexts,
+    onSuccess: () => {
+      toast.success("Texts stopped. You'll still get alerts by email.");
+      queryClient.invalidateQueries({ queryKey: ["userWatches"] });
+    },
+    onError: (error: Error) => {
+      toast.error(error.message || "Failed to stop texts");
+    },
+  });
+
   const filteredWatches = useMemo(() => {
     if (!watches) return [];
     return watches.filter((w) => {
@@ -159,6 +171,14 @@ export const WatchDashboard: React.FC = () => {
               <span className="rounded-md border border-primary/20 bg-primary/10 px-2 py-0.5 text-[11px] font-semibold tracking-wide text-primary uppercase">
                 {termName}
               </span>
+              {w.phone_digits && (
+                <span
+                  className="rounded-md border border-border/40 bg-muted/40 px-2 py-0.5 text-[11px] font-semibold tracking-wide text-muted-foreground uppercase"
+                  title={`Also texts the number ending in ${w.phone_digits}`}
+                >
+                  Texts &bull;&bull;{w.phone_digits}
+                </span>
+              )}
             </div>
           </div>
 
@@ -261,6 +281,24 @@ export const WatchDashboard: React.FC = () => {
     <div className="space-y-5 sm:space-y-6">
       {showBanner && watches && watches.length > 0 && (
         <DonationBanner onDismiss={handleDismissBanner} />
+      )}
+
+      {watches?.some((w) => w.phone_digits) && (
+        <div className="flex flex-col gap-3 rounded-xl border border-border/50 bg-muted/10 p-4 sm:flex-row sm:items-center sm:justify-between sm:gap-6 sm:p-5">
+          <p className="text-sm leading-relaxed text-pretty text-muted-foreground">
+            Some of your watches also send texts. Stopping them deletes your phone number and keeps
+            the email alerts.
+          </p>
+          <Button
+            variant="outline"
+            className="h-11 rounded-lg hover:border-destructive/30 hover:bg-destructive/5 hover:text-destructive sm:h-9"
+            onClick={() => stopTextsMutation.mutate()}
+            disabled={stopTextsMutation.isPending}
+          >
+            {stopTextsMutation.isPending && <Loader2 className="animate-spin" />}
+            Stop All Texts
+          </Button>
+        </div>
       )}
 
       <div className="flex flex-col gap-3 sm:flex-row">

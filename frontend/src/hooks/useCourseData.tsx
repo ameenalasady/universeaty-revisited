@@ -7,6 +7,7 @@ import {
   getCourseStats,
   getSectionHistory,
   getTermbundle,
+  getTextWatchLimit,
   Term,
   CourseDetails,
   WatchRequestPayload,
@@ -107,6 +108,15 @@ export const useSectionHistory = (
     enabled: !!termId && !!courseCode && !!sectionKey && enabled,
     staleTime: 1000 * 60 * 1, // Cache for 1 minute
     refetchOnWindowFocus: false,
+  });
+};
+
+export const useTextWatchLimit = () => {
+  return useQuery<number, Error>({
+    queryKey: ["textWatchLimit"],
+    queryFn: getTextWatchLimit,
+    staleTime: 1000 * 60 * 1,
+    retry: false, // Until it is known, only email is offered
   });
 };
 

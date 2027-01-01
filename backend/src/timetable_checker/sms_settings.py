@@ -25,12 +25,12 @@ class SmsSettings:
     cost_per_text: int
     # Texts stop when the Twilio balance falls below this
     min_balance: int
-    # Seat alerts per person
+    # Texts to one number in 24 hours and in total, and to everyone in 24 hours
     daily_limit: int
     total_limit: int
-    # Confirmation codes in 24 hours, per person and per number, and for everyone
-    code_limit: int
-    code_limit_all: int
+    daily_limit_all: int
+    # Pending watches that can have the same number
+    watch_limit: int
 
     def __repr__(self) -> str:
         return "SmsSettings(...)"  # keeps the secret out of logs and tracebacks
@@ -87,8 +87,8 @@ def load_sms_settings(
         min_balance=dollars("SMS_MIN_BALANCE_DOLLARS", "1"),
         daily_limit=count("SMS_DAILY_LIMIT", 3),
         total_limit=count("SMS_TOTAL_LIMIT", 15),
-        code_limit=count("SMS_CODE_LIMIT", 3),
-        code_limit_all=count("SMS_CODE_LIMIT_ALL", 50),
+        daily_limit_all=count("SMS_DAILY_LIMIT_ALL", 100),
+        watch_limit=count("SMS_WATCH_LIMIT", 2),
     )
     if not any(v.strip() for k, v in env.items() if k.startswith("TWILIO_")):
         return None, []  # not set up, which is fine

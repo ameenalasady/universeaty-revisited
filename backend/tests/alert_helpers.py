@@ -71,9 +71,9 @@ def make_client(tmp_path, seats):
     return client
 
 
-def watch(client, email, course, section, term=FALL):
+def watch(client, email, course, section, term=FALL, phone=None):
     _, request_id = client.storage.add_or_update_request(
-        email, term, course, f"{course}-{section}", f"LEC {section}"
+        email, term, course, f"{course}-{section}", f"LEC {section}", phone
     )
     return request_id
 

@@ -5,6 +5,7 @@ import {
   useAddBatchWatchRequest,
   useTerms,
   useTermbundle,
+  useTextWatchLimit,
 } from "@/hooks/useCourseData";
 import { useCourseSelection } from "@/hooks/useCourseSelection";
 import CourseDetailsSkeleton from "./CourseDetailsSkeleton";
@@ -30,7 +31,7 @@ import {
 import { Eye, Info, History, BookMarked, Coins, User, ChevronDown } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { cn } from "@/lib/utils";
-import { CourseDetailsSection, CourseOffering, ApiError } from "@/services/api";
+import { CourseDetailsSection, CourseOffering, ApiError, WatchContacts } from "@/services/api";
 import { toast } from "sonner";
 import CourseDetailsEmptyState from "./CourseDetailsEmptyState";
 import DonationBanner from "./DonationBanner";
@@ -49,11 +50,14 @@ export const CourseDetailsDisplay: React.FC = () => {
   } = useCourseDetails(selectedTerm, selectedCourse);
   const { data: terms } = useTerms();
   const { data: termbundle } = useTermbundle();
+  const { data: textWatchLimit = 0 } = useTextWatchLimit();
 
   // --- Local UI State ---
   const [watchSection, setWatchSection] = useState<CourseDetailsSection | null>(null);
   const [isWatchDialogOpen, setIsWatchDialogOpen] = useState(false);
   const [isBatchMode, setIsBatchMode] = useState(false);
+  // Decided when the dialog opens, so that the phone field can't come or go while it is open
+  const [dialogTextLimit, setDialogTextLimit] = useState(0);
   const [showDonationBanner, setShowDonationBanner] = useState(false);
   const [historyHours, setHistoryHours] = useState(72);
   const [isDescriptionExpanded, setIsDescriptionExpanded] = useState(false);
@@ -117,14 +121,18 @@ export const CourseDetailsDisplay: React.FC = () => {
   }, [courseDetailEntries]);
 
   // --- Callbacks ---
-  const handleWatchClick = useCallback((section: CourseDetailsSection) => {
-    setWatchSection(section);
-    setIsBatchMode(false);
-    setIsWatchDialogOpen(true);
-  }, []); // No dependencies needed for this specific callback
+  const openWatchDialog = useCallback(
+    (section: CourseDetailsSection | null) => {
+      setWatchSection(section);
+      setIsBatchMode(!section);
+      setDialogTextLimit(textWatchLimit);
+      setIsWatchDialogOpen(true);
+    },
+    [textWatchLimit]
+  );
 
   const handleWatchSubmit = useCallback(
-    (email: string) => {
+    (contacts: WatchContacts) => {
       if (!selectedTerm || !selectedCourse) {
         toast.error("Missing Information", {
           description: "Cannot submit watch request. Course data is missing.",
@@ -133,15 +141,16 @@ export const CourseDetailsDisplay: React.FC = () => {
       }
 
       try {
-        localStorage.setItem("universeaty_userEmail", email);
+        localStorage.setItem("universeaty_userEmail", contacts.email ?? "");
+        if (dialogTextLimit) localStorage.setItem("universeaty_userPhone", contacts.phone ?? "");
       } catch (e) {
-        console.warn("Failed to save email to localStorage:", e);
+        console.warn("Failed to save contacts to localStorage:", e);
       }
 
       if (isBatchMode) {
         if (closedSections.length === 0) return;
         const payload = {
-          email: email,
+          ...contacts,
           term_id: selectedTerm,
           course_code: selectedCourse,
           section_keys: closedSections.map((s) => s.key),
@@ -162,7 +171,7 @@ export const CourseDetailsDisplay: React.FC = () => {
       } else {
         if (!watchSection) return;
         const payload = {
-          email: email,
+          ...contacts,
           term_id: selectedTerm,
           course_code: selectedCourse,
           section_key: watchSection.key,
@@ -188,6 +197,7 @@ export const CourseDetailsDisplay: React.FC = () => {
       selectedCourse,
       watchSection,
       isBatchMode,
+      dialogTextLimit,
       closedSections,
       addWatchMutation,
       addBatchWatchMutation,
@@ -367,10 +377,7 @@ export const CourseDetailsDisplay: React.FC = () => {
                 variant="secondary"
                 size="lg"
                 className="h-11 w-full rounded-lg border border-border/50 font-semibold shadow-sm sm:h-10 sm:w-auto"
-                onClick={() => {
-                  setIsBatchMode(true);
-                  setIsWatchDialogOpen(true);
-                }}
+                onClick={() => openWatchDialog(null)}
               >
                 <Eye />
                 Watch All ({closedSections.length})
@@ -406,7 +413,7 @@ export const CourseDetailsDisplay: React.FC = () => {
                 key={blockType}
                 blockType={blockType}
                 sections={sections}
-                onWatchClick={isTermFinished ? undefined : handleWatchClick}
+                onWatchClick={isTermFinished ? undefined : openWatchDialog}
                 isWatchMutationPending={addWatchMutation.isPending}
                 termId={selectedTerm ?? undefined}
                 courseCode={selectedCourse ?? undefined}
@@ -436,6 +443,7 @@ export const CourseDetailsDisplay: React.FC = () => {
         isBatch={isBatchMode}
         termName={termName}
         courseCode={selectedCourse}
+        textWatchLimit={dialogTextLimit}
         onSubmit={handleWatchSubmit}
         isPending={isBatchMode ? addBatchWatchMutation.isPending : addWatchMutation.isPending}
       />

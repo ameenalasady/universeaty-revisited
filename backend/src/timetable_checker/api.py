@@ -90,7 +90,8 @@ try:
         TermNotFoundError,
         TimetableCheckerBaseError,
     )
-    from .sms_alerts import SmsError
+    from .phone_numbers import describe_contacts, normalize_canadian_number
+    from .request_storage import RequestStorage
     from .terms import is_term_finished
     from .timetable_client import McMasterTimetableClient
 except ImportError as e:
@@ -277,6 +278,8 @@ def add_caching_headers(response):
             response.headers["Cache-Control"] = (
                 "public, max-age=3600"  # Cache for 1 hour
             )
+        elif path == "/sms":
+            response.headers["Cache-Control"] = "public, max-age=60"
         else:
             # Default for other successful GET requests: force revalidation
             response.headers["Cache-Control"] = "no-cache"
@@ -334,6 +337,69 @@ def is_valid_email(email):
         )
         is not None
     )
+
+
+def read_contacts(data, sms):
+    """
+    Reads whom a new watch is for from a request body: "email", "phone" or both.
+    Sending "phone" means that the person agreed to the terms shown next to the field.
+
+    Returns the lowercase email address or None, the number in E.164 form or None, and
+    what to tell a person whose number can't be used now. Their watch then only emails.
+    Raises InvalidInputError.
+    """
+    email, raw_phone = data.get("email"), data.get("phone")
+    if email in (None, "") and raw_phone in (None, ""):
+        raise InvalidInputError("Enter an email address or a Canadian mobile number.")
+
+    # The values aren't logged, as people can mix up the two fields
+    if email in (None, ""):
+        email = None
+    elif not isinstance(email, str):
+        raise InvalidInputError("Invalid 'email' format (must be a string).")
+    elif len(email) > MAX_EMAIL_LENGTH:
+        raise InvalidInputError(
+            f"Provided 'email' exceeds maximum length of {MAX_EMAIL_LENGTH} characters."
+        )
+    elif not is_valid_email(email):
+        raise InvalidInputError("Invalid 'email' format.")
+    else:
+        email = email.lower()
+
+    if raw_phone in (None, ""):
+        return email, None, ""
+    phone = normalize_canadian_number(raw_phone)
+    if not phone:
+        raise InvalidInputError(
+            "Enter a Canadian mobile number with its area code, like 905 555 0123."
+        )
+    problem = sms.problem(phone)
+    if problem and not email:
+        raise InvalidInputError(f"{problem} Enter an email address instead.")
+    if problem:
+        return email, None, f" {problem} This alert will come by email only."
+    return email, phone, ""
+
+
+def count_phone_watches():
+    """How many watches with a phone number the current request asks for."""
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict) or not data.get("phone"):
+        return 0
+    section_keys = data.get("section_keys")
+    return max(1, len(section_keys)) if isinstance(section_keys, list) else 1
+
+
+# Anyone can enter any number, so this keeps one visitor from using up the texts. It is
+# loose enough for a few people behind one address.
+phone_watch_limit = limiter.shared_limit(
+    "100 per day",
+    scope="phone-watches",
+    cost=count_phone_watches,
+    exempt_when=lambda: not count_phone_watches(),
+    deduct_when=lambda response: response.status_code < 300,
+    error_message="Too many watches with a phone number today. Use only an email address.",
+)
 
 
 def get_client_or_abort():
@@ -942,14 +1008,17 @@ def fetch_course_details(term_id, course_code):
 
 @app.route("/watch", methods=["POST"])
 @limiter.limit("30 per hour; 10 per minute; 3 per 10 seconds")
+@phone_watch_limit
 def add_watch_request():
     """
     Endpoint: POST /watch
     Purpose: Creates a new watch resource, requesting notifications for a specific course section.
-             The client will periodically check and send an email notification if seats open.
-    Rate Limit: 30 requests per hour; 10 per minute; 3 per 10 seconds per IP.
+             The client will periodically check and send an email, a text message or both
+             if seats open.
+    Rate Limit: 30 requests per hour; 10 per minute; 3 per 10 seconds per IP. Also 100
+                watches with a phone number per day per IP, together with /watch/batch.
     Request Body: JSON payload representing the watch request with required string fields:
-        - email: User's email address.
+        - email, phone: User's email address and Canadian mobile number. One is enough.
         - term_id: Numeric string term identifier.
         - course_code: Course code string (e.g., "COMPSCI 1JC3").
         - section_key: Unique identifier string for the specific lecture/lab/tutorial section.
@@ -959,7 +1028,8 @@ def add_watch_request():
                      Uses specific exceptions for error handling.
     Responses:
         - 201 Created: {"message": "Successfully added watch request...", "request_id": ...} on new success.
-        - 200 OK: {"message": "Successfully reactivated...", "request_id": ...} if request was reactivated.
+        - 200 OK: {"message": "Successfully reactivated...", "request_id": ...} if request was reactivated,
+                  or if the number was added to a pending request that had none.
         - 400 Bad Request: Invalid JSON, missing fields, invalid data formats or lengths (handled by InvalidInputError),
                            term/course/section not found (handled by *NotFoundError),
                            the term being finished (handled by InvalidInputError),
@@ -990,7 +1060,7 @@ def add_watch_request():
         return jsonify({"error": "Invalid request format. JSON payload required."}), 400
 
     data = request.get_json()
-    required_fields = ["email", "term_id", "course_code", "section_key"]
+    required_fields = ["term_id", "course_code", "section_key"]
     missing_fields = [
         field for field in required_fields if field not in data or data[field] is None
     ]
@@ -1000,27 +1070,16 @@ def add_watch_request():
         ), 400
 
     # Basic format validation (more robust validation happens in client)
-    email = data.get("email")
     term_id = data.get("term_id")
     course_code = data.get("course_code")
     section_key = data.get("section_key")
 
     # Simple pre-validation before hitting client logic
-    if not isinstance(email, str):  # Check type first
-        log.warning(f"/watch request failed: 'email' is not a string ({type(email)}).")
-        return jsonify({"error": "Invalid 'email' format (must be a string)."}), 400
-    if len(email) > MAX_EMAIL_LENGTH:
-        log.warning(
-            f"/watch request failed: 'email' length ({len(email)}) exceeds limit ({MAX_EMAIL_LENGTH}). Email: {email[:10]}..."
-        )  # Log prefix
-        return jsonify(
-            {
-                "error": f"Provided 'email' exceeds maximum length of {MAX_EMAIL_LENGTH} characters."
-            }
-        ), 400
-    if not is_valid_email(email):
-        log.warning(f"/watch request failed: 'email' format invalid. Email: {email}")
-        return jsonify({"error": "Invalid 'email' format."}), 400
+    try:
+        email, phone, note = read_contacts(data, active_client.sms)
+    except InvalidInputError as e:
+        log.warning(f"/watch request failed: {e}")
+        return jsonify({"error": str(e)}), 400
 
     if not isinstance(term_id, str):  # Check type first
         log.warning(
@@ -1088,7 +1147,7 @@ def add_watch_request():
     normalized_course_code = " ".join(course_code.strip().upper().split())
 
     log.info(
-        f"Processing watch request from {email} for {normalized_course_code} [{section_key}] in term {term_id}"
+        f"Processing watch request from {describe_contacts(email, phone)} for {normalized_course_code} [{section_key}] in term {term_id}"
     )
 
     # --- Call Client Method with Exception Handling ---
@@ -1096,7 +1155,8 @@ def add_watch_request():
         # Client method now returns (message, request_id) on success
         # or raises specific exceptions on failure.
         success_message, request_id = active_client.add_course_watch_request(
-            email=email.lower(),  # Normalize email
+            email=email,
+            phone=phone,
             term_id=term_id,
             course_code=normalized_course_code,
             section_key=section_key.strip(),  # Normalize section key
@@ -1107,13 +1167,13 @@ def add_watch_request():
         )
 
         # Determine status code based on success message content
-        if "reactivated" in success_message.lower():
-            status_code = 200  # OK for reactivation
-        else:
+        if "added new" in success_message:
             status_code = 201  # Created for new request
+        else:
+            status_code = 200  # OK for a change to an earlier one
 
         return jsonify(
-            {"message": success_message, "request_id": request_id}
+            {"message": success_message + note, "request_id": request_id}
         ), status_code
 
     # --- Specific Exception Handling ---
@@ -1183,10 +1243,12 @@ def add_watch_request():
 
 @app.route("/watch/batch", methods=["POST"])
 @limiter.limit("10 per hour; 2 per 10 seconds")
+@phone_watch_limit
 def add_batch_watch_request():
     """
     Endpoint: POST /watch/batch
-    Purpose: Creates multiple watch resources in a single transaction.
+    Purpose: Creates multiple watch resources in a single transaction. Takes the same
+             fields as /watch, but with a list of "section_keys".
     """
     active_client = get_client_or_abort()
     if isinstance(active_client, tuple):
@@ -1202,7 +1264,7 @@ def add_batch_watch_request():
         return jsonify({"error": "Invalid request format. JSON payload required."}), 400
 
     data = request.get_json()
-    required_fields = ["email", "term_id", "course_code", "section_keys"]
+    required_fields = ["term_id", "course_code", "section_keys"]
     missing_fields = [
         field for field in required_fields if field not in data or data[field] is None
     ]
@@ -1211,7 +1273,6 @@ def add_batch_watch_request():
             {"error": f"Missing required fields: {', '.join(missing_fields)}"}
         ), 400
 
-    email = data.get("email")
     term_id = data.get("term_id")
     course_code = data.get("course_code")
     section_keys = data.get("section_keys")
@@ -1227,8 +1288,10 @@ def add_batch_watch_request():
             {"error": "Batch payload exceeds the maximum of 50 sections."}
         ), 400
 
-    if not isinstance(email, str) or not is_valid_email(email):
-        return jsonify({"error": "Invalid 'email' format."}), 400
+    try:
+        email, phone, note = read_contacts(data, active_client.sms)
+    except InvalidInputError as e:
+        return jsonify({"error": str(e)}), 400
 
     if not isinstance(term_id, str) or not term_id.isdigit():
         return jsonify({"error": "Invalid 'term_id' format."}), 400
@@ -1240,15 +1303,22 @@ def add_batch_watch_request():
 
     try:
         messages, request_ids = active_client.add_batch_course_watch_request(
-            email=email.lower(),
+            email=email,
+            phone=phone,
             term_id=term_id,
             course_code=normalized_course_code,
             section_keys=[str(k).strip() for k in section_keys],
         )
 
+        by_email = sum(m.endswith(RequestStorage.EMAIL_ONLY_NOTE) for m in messages)
+        if by_email:
+            note = (
+                f" A phone number can be on {active_client.sms.watch_limit} active "
+                f"watches at a time, so {by_email} of them will alert by email only."
+            )
         return jsonify(
             {
-                "message": f"Successfully processed {len(request_ids)} sections.",
+                "message": f"Successfully processed {len(request_ids)} sections.{note}",
                 "details": messages,
                 "request_ids": request_ids,
             }
@@ -1678,81 +1748,34 @@ def cancel_user_watch(request_id):
 # --- Text Message Alerts ---
 
 
-@app.errorhandler(SmsError)
-def handle_sms_error(error):
-    """Tells the person why something about their text alerts didn't work."""
-    return jsonify({"error": str(error)}), error.status
-
-
-@app.route("/user/sms", methods=["GET"])
-@require_jwt_auth
-def get_sms_status():
+@app.route("/sms", methods=["GET"])
+def get_sms_availability():
     """
-    Returns whether text alerts are available and the user's own settings, with only the
-    last digits of their number. {"status": "off"} if this server doesn't send texts.
+    Returns whether a new watch can have a phone number, and how many active watches the
+    same number can be on: {"available": true or false, "watch_limit": 2}.
+    The reason, the balance and the budget stay private.
     """
     active_client = get_client_or_abort()
     if isinstance(active_client, tuple):
         return active_client
-    return jsonify(active_client.sms.status(g.user_email)), 200
-
-
-@app.route("/user/sms/code", methods=["POST"])
-@require_jwt_auth
-@limiter.limit("5 per hour")
-def request_sms_code():
-    """
-    Texts a confirmation code to the number in "phone". "agreed" has to be true: it
-    stands for the terms shown next to the button, and when it was given is stored.
-    """
-    active_client = get_client_or_abort()
-    if isinstance(active_client, tuple):
-        return active_client
-    data = request.get_json(silent=True)
-    if not isinstance(data, dict) or data.get("agreed") is not True:
-        return jsonify({"error": "Please agree to get texts first."}), 400
-    active_client.sms.request_code(g.user_email, data.get("phone"))
-    return jsonify(active_client.sms.status(g.user_email)), 200
-
-
-@app.route("/user/sms/confirm", methods=["POST"])
-@require_jwt_auth
-@limiter.limit("10 per hour")
-def confirm_sms_code():
-    """Turns texts on if "code" is the one that was sent."""
-    active_client = get_client_or_abort()
-    if isinstance(active_client, tuple):
-        return active_client
-    data = request.get_json(silent=True)
-    code = data.get("code") if isinstance(data, dict) else None
-    active_client.sms.confirm(g.user_email, code)
-    return jsonify(active_client.sms.status(g.user_email)), 200
-
-
-@app.route("/user/sms", methods=["PUT"])
-@require_jwt_auth
-def set_sms_enabled():
-    """Turns texts on or off for the user's confirmed number."""
-    active_client = get_client_or_abort()
-    if isinstance(active_client, tuple):
-        return active_client
-    data = request.get_json(silent=True)
-    enabled = data.get("enabled") if isinstance(data, dict) else None
-    if not isinstance(enabled, bool):
-        return jsonify({"error": "'enabled' must be true or false."}), 400
-    active_client.sms.set_enabled(g.user_email, enabled)
-    return jsonify(active_client.sms.status(g.user_email)), 200
+    sms = active_client.sms
+    return jsonify(
+        {"available": sms.refusal() is None, "watch_limit": sms.watch_limit}
+    ), 200
 
 
 @app.route("/user/sms", methods=["DELETE"])
 @require_jwt_auth
-def remove_sms_number():
-    """Deletes the user's number, confirmed or not."""
+def stop_texts():
+    """Deletes the phone number from all of the user's watches, which go on by email."""
     active_client = get_client_or_abort()
     if isinstance(active_client, tuple):
         return active_client
-    active_client.sms.remove(g.user_email)
-    return jsonify(active_client.sms.status(g.user_email)), 200
+    try:
+        active_client.storage.remove_phones(g.user_email)
+    except DatabaseError:
+        return jsonify({"error": "Texts could not be stopped. Try again."}), 500
+    return jsonify({"message": "Texts stopped."}), 200
 
 
 # --- Stop Link (no login) ---

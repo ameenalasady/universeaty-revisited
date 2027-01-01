@@ -28,6 +28,16 @@ class TermFinishedError(InvalidInputError):
         )
 
 
+class PhoneWatchLimitError(InvalidInputError):
+    """Error when a number is on as many active watches as it can be."""
+
+    def __init__(self, limit: int):
+        super().__init__(
+            f"A phone number can be on {limit} active watches at a time. "
+            "Enter an email address to watch more sections."
+        )
+
+
 # --- Resource Not Found Errors (Mapped to 4xx in API if raised there) ---
 class ResourceNotFoundError(TimetableCheckerBaseError):
     """Base class for errors when a requested resource is not found."""

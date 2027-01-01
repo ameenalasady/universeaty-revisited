@@ -7,12 +7,13 @@ import os
 import sqlite3
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from .alert_links import address_id
 from .config import DATABASE_PATH
-from .exceptions import AlreadyPendingError, DatabaseError
+from .exceptions import AlreadyPendingError, DatabaseError, PhoneWatchLimitError
 
 log = logging.getLogger(__name__)
 
@@ -33,6 +34,18 @@ class RequestStorage:
     STATUS_NOTIFIED = "notified"
     STATUS_ERROR = "error"
     STATUS_CANCELLED = "cancelled"  # Using ERROR for simplicity in this refactor
+
+    # A watch with only a phone number has the keyed hash of the number in place of an
+    # email address, so that UNIQUE(email, term_id, section_key) covers it too. While it
+    # waits it has a status of its own: older versions of this backend would otherwise
+    # try to email it, and enough failed emails pause everyone's alerts.
+    PHONE_ONLY_PREFIX = "phone:"
+    STATUS_PENDING_TEXT = "pending_text"
+    # Ends the message about a watch that was saved without the number entered for it
+    EMAIL_ONLY_NOTE = (
+        " This number is on as many watches as it can be, so this one is by email only."
+    )
+    IS_PENDING = f"status IN ('{STATUS_PENDING}', '{STATUS_PENDING_TEXT}')"
 
     def __init__(self, db_path: str = DATABASE_PATH):
         """
@@ -76,11 +89,16 @@ class RequestStorage:
             conn = None  # Ensure conn is defined for finally block
             try:
                 # Use check_same_thread=False because background threads will access the DB
-                conn = sqlite3.connect(self.db_path, check_same_thread=False)
+                conn = sqlite3.connect(
+                    self.db_path, timeout=30, check_same_thread=False
+                )
                 cursor = conn.cursor()
 
                 # Enable Write-Ahead Logging (WAL) mode for concurrent read/write performance
                 cursor.execute("PRAGMA journal_mode=WAL;")
+
+                # Everything below is saved together or, after a crash, not at all
+                cursor.execute("BEGIN IMMEDIATE")
 
                 cursor.execute(f"""
                     CREATE TABLE IF NOT EXISTS {self.WATCH_REQUESTS_TABLE} (
@@ -107,9 +125,12 @@ class RequestStorage:
                 # --- Migration: notification backoff tracking columns ---
                 # Added after the SMTP retry-storm incident so failed notify attempts
                 # back off exponentially instead of retrying every check cycle.
+                # --- Migration: the number to text, and when the person agreed to it ---
                 for column_def in (
                     "notify_fail_count INTEGER NOT NULL DEFAULT 0",
                     "last_notify_attempt_at TIMESTAMP",
+                    "phone TEXT",
+                    "phone_agreed_at TIMESTAMP",
                 ):
                     column_name = column_def.split()[0]
                     if not self._column_exists(
@@ -238,232 +259,265 @@ class RequestStorage:
                             f"Error closing DB connection during health check: {close_err}"
                         )
 
-    def add_or_update_request(
+    def _has_room_for_watch(
         self,
-        email: str,
+        cursor: sqlite3.Cursor,
+        phone: str,
+        term_id: str,
+        section_key: str,
+        limit: int,
+        finished_term_ids: Collection[str],
+    ) -> bool:
+        """
+        Whether a number can be on a watch of this section. Other pending watches count
+        once per section, and not at all if their term is over, as nothing ends those.
+        """
+        rows = cursor.execute(
+            f"SELECT DISTINCT term_id, section_key FROM {self.WATCH_REQUESTS_TABLE} WHERE phone = ? AND {self.IS_PENDING}",
+            (phone,),
+        )
+        others = {
+            (row["term_id"], row["section_key"])
+            for row in rows
+            if row["term_id"] not in finished_term_ids
+        } - {(term_id, section_key)}
+        return len(others) < limit
+
+    def _save_watch(
+        self,
+        cursor: sqlite3.Cursor,
+        email: str | None,
+        phone: str | None,
         term_id: str,
         course_code: str,
         section_key: str,
         section_display: str,
+        phone_limit: int | None,
+        finished_term_ids: Collection[str],
+    ) -> tuple[str, int, bool]:
+        """
+        Adds one watch, or makes an earlier one for the same person active again. The
+        person is the email address, or the number if there is no address.
+
+        A number is added to a pending watch that has none, but never replaces one:
+        nobody has shown that the address or the number is theirs. If the number is on
+        phone_limit watches already, this one is by email only, or refused without one.
+
+        Returns a message, the request ID, and whether anything changed.
+        """
+        status = self.STATUS_PENDING if email else self.STATUS_PENDING_TEXT
+        person = email or f"{self.PHONE_ONLY_PREFIX}{address_id(phone)}"
+        agreed_at = datetime.now(UTC).isoformat(timespec="seconds") if phone else None
+        section = f"{course_code} {section_display}"
+        note = ""
+
+        existing = cursor.execute(
+            f"SELECT id, status, phone FROM {self.WATCH_REQUESTS_TABLE} WHERE email = ? AND term_id = ? AND section_key = ?",
+            (person, term_id, section_key),
+        ).fetchone()
+        uses_phone = phone and not (
+            existing and existing["status"] == status and existing["phone"]
+        )
+        if (
+            uses_phone
+            and phone_limit is not None
+            and not self._has_room_for_watch(
+                cursor, phone, term_id, section_key, phone_limit, finished_term_ids
+            )
+        ):
+            if not email:
+                raise PhoneWatchLimitError(phone_limit)
+            phone = agreed_at = None
+            note = self.EMAIL_ONLY_NOTE
+        if not existing:
+            cursor.execute(
+                f"INSERT INTO {self.WATCH_REQUESTS_TABLE} (email, phone, phone_agreed_at, term_id, course_code, section_key, section_display, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    person,
+                    phone,
+                    agreed_at,
+                    term_id,
+                    course_code,
+                    section_key,
+                    section_display,
+                    status,
+                ),
+            )
+            request_id = cursor.lastrowid
+            return (
+                f"Successfully added new watch request (ID: {request_id}) for {section}.{note}",
+                request_id,
+                True,
+            )
+
+        request_id = existing["id"]
+        if existing["status"] != status:
+            # The earlier watch is over, and so is the use of any number it had
+            cursor.execute(
+                f"UPDATE {self.WATCH_REQUESTS_TABLE} SET status = ?, notified_at = NULL, phone = ?, phone_agreed_at = ? WHERE id = ?",
+                (status, phone, agreed_at, request_id),
+            )
+            return (
+                f"Successfully reactivated your previous watch request (ID: {request_id}) for {section}.{note}",
+                request_id,
+                True,
+            )
+        if phone and not existing["phone"]:
+            cursor.execute(
+                f"UPDATE {self.WATCH_REQUESTS_TABLE} SET phone = ?, phone_agreed_at = ? WHERE id = ?",
+                (phone, agreed_at, request_id),
+            )
+            return (
+                f"Your watch request (ID: {request_id}) for {section} now sends texts too.",
+                request_id,
+                True,
+            )
+        message = f"You already have an active pending watch request (ID: {request_id}) for {section}.{note}"
+        if email and phone:
+            # The same answer whichever number it has
+            message += " To change its number, stop texts on the Manage page first."
+        return message, request_id, False
+
+    def _save_watches(
+        self,
+        email: str | None,
+        phone: str | None,
+        term_id: str,
+        course_code: str,
+        sections: list[dict[str, str]],
+        phone_limit: int | None,
+        finished_term_ids: Collection[str],
+    ) -> list[tuple[str, int, bool]]:
+        """Calls _save_watch for each section, in one transaction."""
+        with self.db_lock:
+            conn = None
+            try:
+                conn = sqlite3.connect(self.db_path, check_same_thread=False)
+                conn.row_factory = sqlite3.Row
+                cursor = conn.cursor()
+                cursor.execute("BEGIN IMMEDIATE")
+                results = [
+                    self._save_watch(
+                        cursor,
+                        email,
+                        phone,
+                        term_id,
+                        course_code,
+                        section["section_key"],
+                        section.get("section_display", "Unknown Section"),
+                        phone_limit,
+                        finished_term_ids,
+                    )
+                    for section in sections
+                ]
+                conn.commit()
+            except sqlite3.Error as e:
+                msg = f"Database error during watch request add/update: {e}"
+                log.error(f"Storage: Operation failed: {msg}", exc_info=True)
+                raise DatabaseError(message=msg, original_exception=e) from e
+            finally:
+                if conn:
+                    conn.close()  # Rolls back unless committed
+        for message, _, _ in results:
+            log.info(f"Storage: {message}")
+        return results
+
+    def add_or_update_request(
+        self,
+        email: str | None,
+        term_id: str,
+        course_code: str,
+        section_key: str,
+        section_display: str,
+        phone: str | None = None,
+        phone_limit: int | None = None,
+        finished_term_ids: Collection[str] = frozenset(),
     ) -> tuple[str, int]:
         """
         Adds a new watch request or reactivates an existing one in storage.
-
-        Checks for an existing request for the same email, term, and section key.
-        If a PENDING request exists, raises AlreadyPendingError.
-        If a non-PENDING request exists, updates its status to PENDING and returns success message + ID.
-        If no request exists, inserts a new PENDING request and returns success message + ID.
+        See _save_watch for what happens to an existing one.
 
         Args:
-            email: The user's email address.
+            email: The user's email address, or None to only text them.
             term_id: The term ID.
             course_code: The course code.
             section_key: The unique section key.
             section_display: A user-friendly name for the section (e.g., "LEC C01").
+            phone: The number to text, or None to only email them.
+            phone_limit: How many pending watches can have the same number.
+            finished_term_ids: Terms whose watches don't count towards that.
 
         Returns:
             A tuple: (str message, int request_id) on success.
 
         Raises:
             AlreadyPendingError: If an active pending request already exists.
+            PhoneWatchLimitError: If the number can't be on more, and there is no email.
             DatabaseError: If any database operation fails.
         """
-        with self.db_lock:
-            conn = None
-            try:
-                conn = sqlite3.connect(self.db_path, check_same_thread=False)
-                conn.row_factory = sqlite3.Row
-                cursor = conn.cursor()
-
-                # Check for *any* existing request for this combination
-                cursor.execute(
-                    f"SELECT id, status FROM {self.WATCH_REQUESTS_TABLE} WHERE email = ? AND term_id = ? AND section_key = ?",
-                    (email, term_id, section_key),
-                )
-                existing_request = cursor.fetchone()
-
-                if existing_request:
-                    existing_id = existing_request["id"]
-                    existing_status = existing_request["status"]
-
-                    if existing_status == self.STATUS_PENDING:
-                        # Already pending, raise specific error
-                        msg = f"You already have an active pending watch request (ID: {existing_id}) for {course_code} {section_display}."
-                        log.warning(f"Storage: Add/Update failed: {msg}")
-                        conn.close()
-                        raise AlreadyPendingError(
-                            course_code, section_display, existing_id, msg
-                        )  # RAISE EXCEPTION
-
-                    else:
-                        # Found existing but non-pending (notified, error, etc.), reactivate it
-                        log.info(
-                            f"Storage: Found existing request (ID: {existing_id}, Status: {existing_status}). Reactivating to '{self.STATUS_PENDING}'."
-                        )
-                        cursor.execute(
-                            f"""UPDATE {self.WATCH_REQUESTS_TABLE}
-                               SET status = ?,
-                                   notified_at = NULL -- Reset notification time
-                               WHERE id = ?""",
-                            (self.STATUS_PENDING, existing_id),
-                        )
-                        conn.commit()
-                        msg = f"Successfully reactivated your previous watch request (ID: {existing_id}) for {course_code} {section_display}."
-                        log.info(f"Storage: Request reactivated: {msg}")
-                        conn.close()
-                        return msg, existing_id  # Return success tuple
-                else:
-                    # No existing request found, insert a new one as pending
-                    log.info(
-                        f"Storage: No existing request found. Inserting new pending request for {email}, {term_id}, {section_key}."
-                    )
-                    cursor.execute(
-                        f"INSERT INTO {self.WATCH_REQUESTS_TABLE} (email, term_id, course_code, section_key, section_display, status) VALUES (?, ?, ?, ?, ?, ?)",
-                        (
-                            email,
-                            term_id,
-                            course_code,
-                            section_key,
-                            section_display,
-                            self.STATUS_PENDING,
-                        ),
-                    )
-                    conn.commit()
-                    request_id = cursor.lastrowid
-                    if (
-                        request_id is None
-                    ):  # Should not happen with autoincrement but check defensively
-                        raise DatabaseError("Failed to retrieve last inserted row ID.")
-                    msg = f"Successfully added new watch request (ID: {request_id}) for {course_code} {section_display}."
-                    log.info(f"Storage: New request added: {msg}")
-                    conn.close()
-                    return msg, request_id  # Return success tuple
-
-            except sqlite3.Error as e:
-                msg = f"Database error during watch request add/update: {e}"
-                log.error(f"Storage: Operation failed: {msg}", exc_info=True)
-                if conn:
-                    try:
-                        conn.rollback()  # Attempt rollback on error
-                    except sqlite3.Error as rb_err:
-                        log.error(f"Storage: Error during rollback: {rb_err}")
-                # Raise specific DatabaseError, passing original exception
-                raise DatabaseError(
-                    message=msg, original_exception=e
-                ) from e  # RAISE EXCEPTION
-            finally:
-                if conn:
-                    try:
-                        conn.close()
-                    except sqlite3.Error as close_err:
-                        log.error(
-                            f"Storage: Error closing database connection after add/update: {close_err}"
-                        )
+        section = {"section_key": section_key, "section_display": section_display}
+        [(message, request_id, changed)] = self._save_watches(
+            email,
+            phone,
+            term_id,
+            course_code,
+            [section],
+            phone_limit,
+            finished_term_ids,
+        )
+        if not changed:
+            raise AlreadyPendingError(course_code, section_display, request_id, message)
+        return message, request_id
 
     def add_or_update_batch_requests(
         self,
-        email: str,
+        email: str | None,
         term_id: str,
         course_code: str,
         sections_data: list[dict[str, str]],
+        phone: str | None = None,
+        phone_limit: int | None = None,
+        finished_term_ids: Collection[str] = frozenset(),
     ) -> tuple[list[str], list[int]]:
         """
         Adds or reactivates multiple watch requests in a single transaction.
 
         Args:
-            email: User email.
+            email: User email, or None to only text them.
             term_id: Term ID.
             course_code: Course code.
             sections_data: List of dicts, each with 'section_key' and 'section_display'.
+            phone: The number to text, or None to only email them.
+            phone_limit: How many pending watches can have the same number.
+            finished_term_ids: Terms whose watches don't count towards that.
 
         Returns:
             Tuple containing:
-                - List of success messages for each section.
-                - List of successfully processed request IDs.
+                - List of messages, one for each section.
+                - List of the request IDs that were added or changed.
         """
-        messages = []
-        request_ids = []
-
-        with self.db_lock:
-            conn = None
-            try:
-                conn = sqlite3.connect(self.db_path, check_same_thread=False)
-                conn.row_factory = sqlite3.Row
-                cursor = conn.cursor()
-
-                cursor.execute("BEGIN TRANSACTION")
-
-                for section in sections_data:
-                    section_key = section["section_key"]
-                    section_display = section.get("section_display", "Unknown Section")
-
-                    cursor.execute(
-                        f"SELECT id, status FROM {self.WATCH_REQUESTS_TABLE} WHERE email = ? AND term_id = ? AND section_key = ?",
-                        (email, term_id, section_key),
-                    )
-                    existing_request = cursor.fetchone()
-
-                    if existing_request:
-                        existing_id = existing_request["id"]
-                        if existing_request["status"] == self.STATUS_PENDING:
-                            messages.append(
-                                f"Request for {course_code} {section_display} is already pending (ID: {existing_id})."
-                            )
-                        else:
-                            cursor.execute(
-                                f"UPDATE {self.WATCH_REQUESTS_TABLE} SET status = ?, notified_at = NULL WHERE id = ?",
-                                (self.STATUS_PENDING, existing_id),
-                            )
-                            messages.append(
-                                f"Successfully reactivated your previous watch request (ID: {existing_id}) for {course_code} {section_display}."
-                            )
-                            request_ids.append(existing_id)
-                    else:
-                        cursor.execute(
-                            f"INSERT INTO {self.WATCH_REQUESTS_TABLE} (email, term_id, course_code, section_key, section_display, status) VALUES (?, ?, ?, ?, ?, ?)",
-                            (
-                                email,
-                                term_id,
-                                course_code,
-                                section_key,
-                                section_display,
-                                self.STATUS_PENDING,
-                            ),
-                        )
-                        request_id = cursor.lastrowid
-                        messages.append(
-                            f"Successfully added new watch request (ID: {request_id}) for {course_code} {section_display}."
-                        )
-                        request_ids.append(request_id)
-
-                conn.commit()
-                return messages, request_ids
-
-            except sqlite3.Error as e:
-                msg = f"Database error during batch add/update: {e}"
-                log.error(f"Storage: Batch operation failed: {msg}", exc_info=True)
-                if conn:
-                    try:
-                        conn.rollback()
-                    except sqlite3.Error as rb_err:
-                        log.error(f"Storage: Error during rollback: {rb_err}")
-                raise DatabaseError(message=msg, original_exception=e) from e
-            finally:
-                if conn:
-                    try:
-                        conn.close()
-                    except sqlite3.Error as close_err:
-                        log.error(
-                            f"Storage: Error closing database connection after batch: {close_err}"
-                        )
+        results = self._save_watches(
+            email,
+            phone,
+            term_id,
+            course_code,
+            sections_data,
+            phone_limit,
+            finished_term_ids,
+        )
+        return (
+            [message for message, _, _ in results],
+            [request_id for _, request_id, changed in results if changed],
+        )
 
     # --- get_pending_requests ---
     def get_pending_requests(self) -> list[dict[str, Any]]:
         """
-        Retrieves all watch requests with a 'pending' status from storage.
+        Retrieves all pending watch requests from storage.
 
         Returns:
-            A list of dictionaries, each representing a pending watch request.
+            A list of dictionaries, each representing a pending watch request. 'email'
+            is None if there is only a number, and 'phone' if there is only an address.
             Returns an empty list on database error.
         """
         pending_requests: list[dict[str, Any]] = []
@@ -474,9 +528,10 @@ class RequestStorage:
                 conn.row_factory = sqlite3.Row  # Access columns by name
                 cursor = conn.cursor()
                 cursor.execute(
-                    f"""SELECT id, email, term_id, course_code, section_key, section_display,
+                    f"""SELECT id, CASE status WHEN ? THEN email END AS email, phone,
+                               term_id, course_code, section_key, section_display,
                                notify_fail_count, last_notify_attempt_at
-                        FROM {self.WATCH_REQUESTS_TABLE} WHERE status = ?""",
+                        FROM {self.WATCH_REQUESTS_TABLE} WHERE {self.IS_PENDING}""",
                     (self.STATUS_PENDING,),
                 )
                 pending_requests = [dict(row) for row in cursor.fetchall()]
@@ -520,10 +575,10 @@ class RequestStorage:
                 cursor.execute(
                     f"""SELECT DISTINCT term_id, course_code
                         FROM {self.WATCH_REQUESTS_TABLE}
-                        WHERE status = ? OR
+                        WHERE {self.IS_PENDING} OR
                               created_at >= datetime('now', ?) OR
                               notified_at >= datetime('now', ?)""",
-                    (self.STATUS_PENDING, f"-{days} days", f"-{days} days"),
+                    (f"-{days} days", f"-{days} days"),
                 )
                 tracked_courses = [dict(row) for row in cursor.fetchall()]
                 conn.close()
@@ -614,8 +669,8 @@ class RequestStorage:
                     placeholders = ",".join("?" * len(remaining_checked_ids))
                     # Double-check they are still pending before updating last_checked_at
                     cursor.execute(
-                        f"UPDATE {self.WATCH_REQUESTS_TABLE} SET last_checked_at = ? WHERE id IN ({placeholders}) AND status = ?",
-                        (now_iso, *remaining_checked_ids, self.STATUS_PENDING),
+                        f"UPDATE {self.WATCH_REQUESTS_TABLE} SET last_checked_at = ? WHERE id IN ({placeholders}) AND {self.IS_PENDING}",
+                        (now_iso, *remaining_checked_ids),
                     )
 
                 conn.commit()  # Commit the transaction
@@ -1088,8 +1143,8 @@ class RequestStorage:
 
                 # Active (pending) requests
                 cursor.execute(
-                    f"SELECT COUNT(*) as cnt FROM {self.WATCH_REQUESTS_TABLE} WHERE term_id = ? AND course_code = ? AND status = ?",
-                    (term_id, course_code, self.STATUS_PENDING),
+                    f"SELECT COUNT(*) as cnt FROM {self.WATCH_REQUESTS_TABLE} WHERE term_id = ? AND course_code = ? AND {self.IS_PENDING}",
+                    (term_id, course_code),
                 )
                 row = cursor.fetchone()
                 stats["active_requests"] = row["cnt"] if row else 0
@@ -1317,7 +1372,10 @@ class RequestStorage:
     # --- User Dashboard Methods ---
 
     def get_requests_by_email(self, email: str) -> list[dict[str, Any]]:
-        """Retrieves all watch requests for a specific email."""
+        """
+        Retrieves all watch requests for a specific email. 'phone_digits' has the last
+        digits of the number a pending one also texts.
+        """
         requests = []
         with self.db_lock:
             conn = None
@@ -1327,11 +1385,12 @@ class RequestStorage:
                 cursor = conn.cursor()
                 cursor.execute(
                     f"""SELECT id, term_id, course_code, section_key, section_display,
-                               status, created_at, notified_at
+                               status, created_at, notified_at,
+                               CASE status WHEN ? THEN substr(phone, -2) END AS phone_digits
                         FROM {self.WATCH_REQUESTS_TABLE}
                         WHERE email = ?
                         ORDER BY created_at DESC""",
-                    (email.lower(),),
+                    (self.STATUS_PENDING, email.lower()),
                 )
                 requests = [dict(row) for row in cursor.fetchall()]
             except sqlite3.Error as e:
@@ -1349,7 +1408,7 @@ class RequestStorage:
                 conn = sqlite3.connect(self.db_path, check_same_thread=False)
                 cursor = conn.cursor()
                 cursor.execute(
-                    f"UPDATE {self.WATCH_REQUESTS_TABLE} SET status = ? WHERE id = ? AND email = ?",
+                    f"UPDATE {self.WATCH_REQUESTS_TABLE} SET status = ?, phone = NULL, phone_agreed_at = NULL WHERE id = ? AND email = ?",
                     (self.STATUS_CANCELLED, request_id, email.lower()),
                 )
                 conn.commit()
@@ -1357,6 +1416,32 @@ class RequestStorage:
             except sqlite3.Error as e:
                 log.error(f"Storage: Error cancelling request {request_id}: {e}")
                 return False
+            finally:
+                if conn:
+                    conn.close()
+
+    def remove_phones(self, email: str):
+        """
+        Deletes the number from every watch of the given email, which then only emails.
+
+        Raises:
+            DatabaseError: If the change could not be saved.
+        """
+        with self.db_lock:
+            conn = None
+            try:
+                conn = sqlite3.connect(self.db_path, check_same_thread=False)
+                conn.execute("PRAGMA secure_delete = ON")  # overwrites the number
+                conn.execute(
+                    f"UPDATE {self.WATCH_REQUESTS_TABLE} SET phone = NULL, phone_agreed_at = NULL WHERE email = ? AND phone IS NOT NULL",
+                    (email.lower(),),
+                )
+                conn.commit()
+            except sqlite3.Error as e:
+                log.error(f"Storage: Error removing phone numbers: {e}")
+                raise DatabaseError(
+                    f"Could not remove phone numbers: {e}", original_exception=e
+                ) from e
             finally:
                 if conn:
                     conn.close()
@@ -1386,7 +1471,7 @@ class RequestStorage:
                 stopped = 0
                 for email in emails:
                     cursor.execute(
-                        f"UPDATE {self.WATCH_REQUESTS_TABLE} SET status = ? WHERE email = ? AND status = ?",
+                        f"UPDATE {self.WATCH_REQUESTS_TABLE} SET status = ?, phone = NULL, phone_agreed_at = NULL WHERE email = ? AND status = ?",
                         (self.STATUS_CANCELLED, email, self.STATUS_PENDING),
                     )
                     stopped += cursor.rowcount
