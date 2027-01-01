@@ -135,6 +135,10 @@ export const WatchSectionDialog: React.FC<WatchSectionDialogProps> = ({
                 />
               </div>
             </div>
+            <p className="text-xs leading-relaxed text-muted-foreground">
+              Alerts can land in your spam folder, so check there too. If you find one, mark it as
+              &ldquo;Not spam&rdquo;.
+            </p>
           </div>
           <DialogFooter className="gap-2">
             <DialogClose asChild>
