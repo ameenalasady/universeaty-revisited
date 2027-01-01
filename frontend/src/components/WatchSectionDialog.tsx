@@ -100,8 +100,10 @@ interface WatchSectionDialogProps {
   isBatch?: boolean;
   termName: string;
   courseCode: string;
-  /** How many active watches can have the same phone number. With 0, only ask for an email. */
+  /** How many active watches can have the same phone number, or 0 if texts aren't available */
   textWatchLimit: number;
+  /** Whether to ask for a phone number too */
+  offersTexts: boolean;
   onSubmit: (contacts: WatchContacts) => void;
   isPending: boolean;
 }
@@ -115,13 +117,13 @@ export const WatchSectionDialog: React.FC<WatchSectionDialogProps> = ({
   termName,
   courseCode,
   textWatchLimit,
+  offersTexts,
   onSubmit,
   isPending,
 }) => {
   const [email, setEmail] = useState("");
   const [phone, setPhone] = useState("");
   const footerRef = useRef<HTMLDivElement>(null);
-  const offersTexts = textWatchLimit > 0;
 
   const isTouch = useMediaQuery("(pointer: coarse)");
   const isSheet = useMediaQuery("(max-width: 639px)");
@@ -141,7 +143,7 @@ export const WatchSectionDialog: React.FC<WatchSectionDialogProps> = ({
 
   const contacts: WatchContacts = {
     email: email.trim() || undefined,
-    phone: phone.trim() || undefined,
+    phone: offersTexts ? phone.trim() : undefined,
   };
   const isEmailWrong = !!contacts.email && !isValidEmail(contacts.email);
   const isPhoneWrong = !!contacts.phone && !isValidPhone(contacts.phone);
@@ -283,10 +285,10 @@ export const WatchSectionDialog: React.FC<WatchSectionDialogProps> = ({
               </ContactField>
             )}
             <p className="text-xs leading-relaxed text-muted-foreground">
-              {offersTexts &&
-                (isBatch && sections.length > textWatchLimit
-                  ? `Enter your email to watch all ${sections.length} sections. `
-                  : "Texts stop when our credit for them runs out, so it's safest to enter your email too. ")}
+              {offersTexts
+                ? "Texts stop when our credit for them runs out, so it's safest to enter your email too. "
+                : textWatchLimit > 0 &&
+                  `Texts are only for up to ${textWatchLimit} sections at a time. `}
               {offersTexts ? "Email alerts" : "Alerts"} can land in your spam folder, so check there
               too. If you find one, mark it as &ldquo;Not spam&rdquo;.
             </p>

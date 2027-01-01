@@ -91,7 +91,6 @@ try:
         TimetableCheckerBaseError,
     )
     from .phone_numbers import describe_contacts, normalize_canadian_number
-    from .request_storage import RequestStorage
     from .terms import is_term_finished
     from .timetable_client import McMasterTimetableClient
 except ImportError as e:
@@ -1248,7 +1247,8 @@ def add_batch_watch_request():
     """
     Endpoint: POST /watch/batch
     Purpose: Creates multiple watch resources in a single transaction. Takes the same
-             fields as /watch, but with a list of "section_keys".
+             fields as /watch, but with a list of "section_keys". If a phone number can't
+             be on all of them, the request is refused, even with an email address.
     """
     active_client = get_client_or_abort()
     if isinstance(active_client, tuple):
@@ -1310,12 +1310,6 @@ def add_batch_watch_request():
             section_keys=[str(k).strip() for k in section_keys],
         )
 
-        by_email = sum(m.endswith(RequestStorage.EMAIL_ONLY_NOTE) for m in messages)
-        if by_email:
-            note = (
-                f" A phone number can be on {active_client.sms.watch_limit} active "
-                f"watches at a time, so {by_email} of them will alert by email only."
-            )
         return jsonify(
             {
                 "message": f"Successfully processed {len(request_ids)} sections.{note}",

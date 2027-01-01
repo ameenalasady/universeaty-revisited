@@ -79,7 +79,10 @@ export interface CourseDetails {
 /** Whom to alert. Needs at least one of them. */
 export interface WatchContacts {
   email?: string;
-  /** Send only after showing the terms: it is recorded as the person's consent. */
+  /**
+   * Send only after showing the terms: it is recorded as the person's consent.
+   * Empty if it was left out, undefined if it wasn't asked for.
+   */
   phone?: string;
 }
 

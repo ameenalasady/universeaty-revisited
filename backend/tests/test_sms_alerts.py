@@ -545,20 +545,43 @@ def test_third_watch_with_a_number(two_each):
 
 
 def test_all_sections_with_a_number(two_each):
-    response = ask_for_all(two_each, phone=PHONE)
-    assert response.status_code == 400
-    assert "2 active watches at a time" in response.json["error"]
-    assert not saved(api.client)
+    """All of them or none, also when there is an email address."""
+    for contacts in ({"phone": PHONE}, {"phone": PHONE, "email": STUDENT}):
+        response = ask_for_all(two_each, **contacts)
+        assert response.status_code == 400
+        assert response.json["error"] == (
+            "Texts cover up to 2 active watches at a time. "
+            "Leave out the number to watch all sections by email."
+        )
+        assert not saved(api.client)
 
     assert ask_for_all(two_each, FULL[:2], phone=PHONE).status_code == 201
-    response = ask_for_all(two_each, email=STUDENT, phone=OTHER_PHONE)
-    assert response.status_code == 201
-    assert "so 1 of them will alert by email only" in response.json["message"]
-    assert saved(api.client)[2:] == [
-        (STUDENT, OTHER_PHONE, "pending"),
-        (STUDENT, OTHER_PHONE, "pending"),
-        (STUDENT, None, "pending"),
-    ]
+    assert ask_for_all(two_each, email=STUDENT).status_code == 201
+    assert saved(api.client)[2:] == [(STUDENT, None, "pending")] * 3
+
+
+def test_all_sections_with_too_few_places_left(two_each):
+    ask(two_each, "C01", phone=PHONE)
+    for sections, status in [
+        (["C02", "C03"], 400),
+        (["C02", OPEN], 201),  # an open section isn't watched, so it needs no place
+        (["C03", OPEN], 400),
+    ]:
+        before = len(saved(api.client))
+        response = ask_for_all(two_each, sections, email=STUDENT, phone=PHONE)
+        assert response.status_code == status
+        assert len(saved(api.client)) == before + (status == 201)
+
+
+def test_all_sections_when_some_have_the_number_already(two_each):
+    for section in ("C01", "C02"):
+        ask(two_each, section, email=STUDENT, phone=PHONE)
+    before = rows(api.client)
+    response = ask_for_all(two_each, FULL[:2], email=STUDENT, phone=PHONE)
+    assert response.status_code == 201 and response.json["request_ids"] == []
+    response = ask_for_all(two_each, email=STUDENT, phone=PHONE)
+    assert response.status_code == 400
+    assert rows(api.client) == before
 
 
 def test_same_section_counts_once(two_each):

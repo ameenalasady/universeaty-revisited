@@ -57,7 +57,7 @@ export const CourseDetailsDisplay: React.FC = () => {
   const [isWatchDialogOpen, setIsWatchDialogOpen] = useState(false);
   const [isBatchMode, setIsBatchMode] = useState(false);
   // Decided when the dialog opens, so that the phone field can't come or go while it is open
-  const [dialogTextLimit, setDialogTextLimit] = useState(0);
+  const [dialogTexts, setDialogTexts] = useState({ limit: 0, offered: false });
   const [showDonationBanner, setShowDonationBanner] = useState(false);
   const [historyHours, setHistoryHours] = useState(72);
   const [isDescriptionExpanded, setIsDescriptionExpanded] = useState(false);
@@ -125,10 +125,12 @@ export const CourseDetailsDisplay: React.FC = () => {
     (section: CourseDetailsSection | null) => {
       setWatchSection(section);
       setIsBatchMode(!section);
-      setDialogTextLimit(textWatchLimit);
+      // A request for more sections than a number can be on is refused
+      const count = section ? 1 : closedSections.length;
+      setDialogTexts({ limit: textWatchLimit, offered: count <= textWatchLimit });
       setIsWatchDialogOpen(true);
     },
-    [textWatchLimit]
+    [textWatchLimit, closedSections.length]
   );
 
   const handleWatchSubmit = useCallback(
@@ -142,7 +144,8 @@ export const CourseDetailsDisplay: React.FC = () => {
 
       try {
         localStorage.setItem("universeaty_userEmail", contacts.email ?? "");
-        if (dialogTextLimit) localStorage.setItem("universeaty_userPhone", contacts.phone ?? "");
+        if (contacts.phone !== undefined)
+          localStorage.setItem("universeaty_userPhone", contacts.phone);
       } catch (e) {
         console.warn("Failed to save contacts to localStorage:", e);
       }
@@ -197,7 +200,6 @@ export const CourseDetailsDisplay: React.FC = () => {
       selectedCourse,
       watchSection,
       isBatchMode,
-      dialogTextLimit,
       closedSections,
       addWatchMutation,
       addBatchWatchMutation,
@@ -443,7 +445,8 @@ export const CourseDetailsDisplay: React.FC = () => {
         isBatch={isBatchMode}
         termName={termName}
         courseCode={selectedCourse}
-        textWatchLimit={dialogTextLimit}
+        textWatchLimit={dialogTexts.limit}
+        offersTexts={dialogTexts.offered}
         onSubmit={handleWatchSubmit}
         isPending={isBatchMode ? addBatchWatchMutation.isPending : addWatchMutation.isPending}
       />

@@ -41,10 +41,6 @@ class RequestStorage:
     # try to email it, and enough failed emails pause everyone's alerts.
     PHONE_ONLY_PREFIX = "phone:"
     STATUS_PENDING_TEXT = "pending_text"
-    # Ends the message about a watch that was saved without the number entered for it
-    EMAIL_ONLY_NOTE = (
-        " This number is on as many watches as it can be, so this one is by email only."
-    )
     IS_PENDING = f"status IN ('{STATUS_PENDING}', '{STATUS_PENDING_TEXT}')"
 
     def __init__(self, db_path: str = DATABASE_PATH):
@@ -294,6 +290,7 @@ class RequestStorage:
         section_display: str,
         phone_limit: int | None,
         finished_term_ids: Collection[str],
+        bulk: bool = False,
     ) -> tuple[str, int, bool]:
         """
         Adds one watch, or makes an earlier one for the same person active again. The
@@ -301,7 +298,8 @@ class RequestStorage:
 
         A number is added to a pending watch that has none, but never replaces one:
         nobody has shown that the address or the number is theirs. If the number is on
-        phone_limit watches already, this one is by email only, or refused without one.
+        phone_limit watches already, this one is by email only. It is refused if there is
+        no address, or if it is part of a bulk request.
 
         Returns a message, the request ID, and whether anything changed.
         """
@@ -325,10 +323,10 @@ class RequestStorage:
                 cursor, phone, term_id, section_key, phone_limit, finished_term_ids
             )
         ):
-            if not email:
-                raise PhoneWatchLimitError(phone_limit)
+            if not email or bulk:
+                raise PhoneWatchLimitError(phone_limit, bulk)
             phone = agreed_at = None
-            note = self.EMAIL_ONLY_NOTE
+            note = " This number is on as many watches as it can be, so this one is by email only."
         if not existing:
             cursor.execute(
                 f"INSERT INTO {self.WATCH_REQUESTS_TABLE} (email, phone, phone_agreed_at, term_id, course_code, section_key, section_display, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
@@ -387,8 +385,12 @@ class RequestStorage:
         sections: list[dict[str, str]],
         phone_limit: int | None,
         finished_term_ids: Collection[str],
+        bulk: bool = False,
     ) -> list[tuple[str, int, bool]]:
-        """Calls _save_watch for each section, in one transaction."""
+        """
+        Calls _save_watch for each section, in one transaction. If one of them is refused,
+        nothing is saved.
+        """
         with self.db_lock:
             conn = None
             try:
@@ -407,6 +409,7 @@ class RequestStorage:
                         section.get("section_display", "Unknown Section"),
                         phone_limit,
                         finished_term_ids,
+                        bulk,
                     )
                     for section in sections
                 ]
@@ -495,6 +498,10 @@ class RequestStorage:
             Tuple containing:
                 - List of messages, one for each section.
                 - List of the request IDs that were added or changed.
+
+        Raises:
+            PhoneWatchLimitError: If not every section can have the number.
+            DatabaseError: If any database operation fails.
         """
         results = self._save_watches(
             email,
@@ -504,6 +511,7 @@ class RequestStorage:
             sections_data,
             phone_limit,
             finished_term_ids,
+            bulk=True,
         )
         return (
             [message for message, _, _ in results],
