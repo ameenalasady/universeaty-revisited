@@ -1338,6 +1338,10 @@ class McMasterTimetableClient:
                             log.exception(
                                 f"Notification worker: failed to update storage for notified request {req_id}"
                             )
+                    elif email_utils.is_sending_limit_reached():
+                        log.warning(
+                            f"Notification worker: sending limit reached, request {req_id} keeps its attempts and stays pending."
+                        )
                     else:
                         log.warning(
                             f"Notification worker: send failed for request {req_id}, will back off and retry."

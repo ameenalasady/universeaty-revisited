@@ -10,10 +10,13 @@ import importlib
 import logging
 import os
 import socket
+import sqlite3
 import ssl
 import sys
 import threading
 import types
+from contextlib import closing
+from datetime import UTC, datetime, timedelta
 from email import message_from_bytes
 from pathlib import Path
 
@@ -32,6 +35,35 @@ GMAIL_PASSWORD = "gmail-secret"
 PRIMARY_SENDER = "alerts@primary.example"
 PRIMARY_PASSWORD = "primary-secret"
 STUDENT = "student@school.example"
+
+# Replies from Gmail's and Resend's documentation, except where noted
+RESEND_DAILY_QUOTA = "You have exceeded your daily email sending quota."
+RESEND_MONTHLY_QUOTA = "You have exceeded your monthly email sending quota."
+GMAIL_LIMIT = (
+    "550-5.4.5 Daily user sending limit exceeded. For more information on Gmail\r\n"
+    "550 5.4.5 sending limits go to https://support.google.com/a/answer/166852"
+)
+BAD_RECIPIENT = [
+    "550-5.1.1 The email account that you tried to reach does not exist. Please try\r\n"
+    "550 5.1.1 double-checking the recipient's email address for typos",
+    "550 5.2.1 The email account that you tried to reach is inactive.",
+    "553 5.1.2 We weren't able to find the recipient domain.",
+    "553 5.1.3 The recipient address <x> is not a valid RFC 5321 address.",
+    "550 User unknown",
+]
+NOT_THE_RECIPIENT = [
+    "550 5.2.1 The user you are trying to contact is receiving email at a rate that "
+    "prevents additional messages from being delivered.",
+    "550 5.7.0 Email relay denied. The sending email account has been temporarily "
+    "suspended due to abuse.",
+    "550 5.7.1 This message is likely unsolicited email.",
+    "552 5.2.2 The email account that you tried to reach is over quota.",
+    "553 5.1.7 The sender address <x> is not a valid RFC 5321 address.",
+    # As reported by a Resend user
+    "550 The primary.example domain is not verified. Please, add and verify your domain",
+    "550 You can only send testing emails to your own email address",
+    "451 Too many requests. Please limit the number of requests per second.",
+]
 
 
 class FakeServer:
@@ -191,6 +223,10 @@ def send_alert(email_utils, recipient=STUDENT, sender=None):
             own_sender.close()
 
 
+def end_limit_pause(provider):
+    provider.circuit._open_until = provider.circuit._limited_until = 0.0
+
+
 def send_code(email_utils, recipient=STUDENT):
     return email_utils.send_auth_email(recipient, "ABC-123", "https://x.example/")
 
@@ -232,7 +268,7 @@ def test_partly_set_warns_and_uses_gmail(
     [
         ("PRIMARY_SMTP_PORT", "smtp"),
         ("PRIMARY_SMTP_DAILY_LIMIT", "0"),
-        ("PRIMARY_SMTP_AUTH_RESERVE", "300"),
+        ("PRIMARY_SMTP_AUTH_RESERVE", "100"),
         ("PRIMARY_SMTP_SENDER", "Universeaty <alerts@primary.example>"),
     ],
 )
@@ -245,10 +281,15 @@ def test_invalid_value_warns_and_uses_gmail(
     assert len(servers.gmail.messages) == 1
 
 
-def test_port_decides_the_tls_mode(load, primary_settings):
-    defaults = {**primary_settings, "PRIMARY_SMTP_PORT": ""}
-    primary = load(**defaults)._providers[0]
+def test_defaults(load, primary_settings):
+    email_utils = load(**{**primary_settings, "PRIMARY_SMTP_PORT": ""})
+    primary = email_utils._providers[0]
     assert (primary.port, primary.implicit_tls) == (587, False)
+    assert email_utils.PRIMARY_SMTP_DAILY_LIMIT == 100
+    assert email_utils.PRIMARY_SMTP_AUTH_RESERVE == 20
+
+
+def test_port_465_uses_tls_from_the_start(load, primary_settings):
     primary = load(**{**primary_settings, "PRIMARY_SMTP_PORT": "465"})._providers[0]
     assert primary.implicit_tls
 
@@ -325,27 +366,53 @@ def test_alerts_stop_at_the_reserve_and_codes_at_the_limit(
     assert servers.gmail.messages[-1][1]["From"].endswith(f"<{GMAIL_SENDER}>")
 
 
-def test_count_survives_a_restart_and_expires_after_a_day(
+def test_count_survives_a_restart_and_resets_at_midnight_utc(
     load, servers, primary_settings, monkeypatch
 ):
-    settings = {
-        **primary_settings,
-        "PRIMARY_SMTP_DAILY_LIMIT": 2,
-        "PRIMARY_SMTP_AUTH_RESERVE": 0,
-    }
-    email_utils = load(**settings)
-    assert all([send_alert(email_utils) for _ in range(2)])
-    email_utils = load(**settings)
-    assert send_alert(email_utils)
-    assert (len(servers.primary.messages), len(servers.gmail.messages)) == (2, 1)
+    def load_at(hour, minute):
+        email_utils = load(
+            **primary_settings,
+            PRIMARY_SMTP_DAILY_LIMIT=2,
+            PRIMARY_SMTP_AUTH_RESERVE=0,
+        )
+        now = datetime(2027, 1, 1, hour, minute, tzinfo=UTC) + timedelta(days=day)
+        monkeypatch.setattr(
+            sys.modules[f"{PACKAGE}.email_quota"],
+            "time",
+            types.SimpleNamespace(time=now.timestamp),
+        )
+        return email_utils
 
-    quota_module = sys.modules[f"{PACKAGE}.email_quota"]
-    tomorrow = quota_module.time.time() + 24 * 60 * 60 + 1
-    monkeypatch.setattr(
-        quota_module, "time", types.SimpleNamespace(time=lambda: tomorrow)
-    )
-    assert send_alert(email_utils)
+    day = 0
+    email_utils = load_at(0, 0)
+    assert all([send_alert(email_utils) for _ in range(2)])
+    assert send_alert(load_at(23, 59))
+    assert (len(servers.primary.messages), len(servers.gmail.messages)) == (2, 1)
+    day = 1
+    assert send_alert(load_at(0, 0))
     assert (len(servers.primary.messages), len(servers.gmail.messages)) == (3, 1)
+
+
+@pytest.mark.parametrize("stage", ["sender_reply", "recipient_reply", "data_reply"])
+@pytest.mark.parametrize(
+    "reply",
+    [f"450 {RESEND_DAILY_QUOTA}", f"550 {RESEND_MONTHLY_QUOTA}", GMAIL_LIMIT],
+)
+def test_quota_refusal_pauses_the_primary(
+    load, servers, primary_settings, stage, reply
+):
+    setattr(servers.primary, stage, reply)
+    email_utils = load(**primary_settings)
+    assert all([send_alert(email_utils) for _ in range(3)])
+    assert send_code(email_utils)
+    assert servers.primary.attempts == 1
+    assert len(servers.gmail.messages) == 4
+    assert not email_utils.is_sending_limit_reached()
+
+    setattr(servers.primary, stage, "250 OK")
+    end_limit_pause(email_utils._providers[0])
+    assert send_alert(email_utils)
+    assert len(servers.primary.messages) == 1
 
 
 def test_unusable_database_falls_back_to_gmail(
@@ -404,13 +471,9 @@ def test_primary_down(load, servers, primary_settings):
         {"sender_reply": "550 5.1.8 Sender address rejected: domain not verified"},
         {"sender_reply": "421 4.7.0 Try again later"},
         {"recipient_reply": "450 4.2.1 Mailbox busy"},
-        {"recipient_reply": "550 5.7.1 Relaying denied, account suspended"},
         {"recipient_reply": "550 Sender address does not exist"},
-        {"data_reply": "452 4.5.3 Daily quota exceeded"},
-        {"data_reply": "550 5.4.5 Daily sending quota exceeded"},
-        {"data_reply": "550 Quota exceeded for this address"},
-        {"data_reply": "553 Sender address is not verified"},
-        {"data_reply": "554 5.7.1 Message rejected as spam"},
+        *({"recipient_reply": reply} for reply in NOT_THE_RECIPIENT),
+        *({"data_reply": reply} for reply in NOT_THE_RECIPIENT),
     ],
     ids=str,
 )
@@ -433,14 +496,7 @@ def test_refusal_not_about_the_recipient_uses_gmail(
 
 
 @pytest.mark.parametrize("stage", ["recipient_reply", "data_reply"])
-@pytest.mark.parametrize(
-    "reply",
-    [
-        "550 5.1.1 The email account that you tried to reach does not exist",
-        "553 5.1.3 The recipient address is not a valid RFC 5321 address",
-        "550 User unknown",
-    ],
-)
+@pytest.mark.parametrize("reply", BAD_RECIPIENT)
 def test_bad_recipient_is_not_retried_on_gmail(
     load, servers, primary_settings, stage, reply
 ):
@@ -450,14 +506,6 @@ def test_bad_recipient_is_not_retried_on_gmail(
         with pytest.raises(email_utils.EmailRecipientInvalidError):
             send(email_utils)
     assert servers.gmail.logins == 0
-
-
-def test_gmail_quota_error_does_not_blame_the_recipient(
-    load, servers, primary_settings
-):
-    servers.primary.stop()
-    servers.gmail.data_reply = "550 5.4.5 Daily user sending limit exceeded"
-    assert send_alert(load(**primary_settings)) is False
 
 
 def test_dropped_connection_after_data_uses_gmail_and_counts(
@@ -519,3 +567,137 @@ def test_gmail_only_circuit_breaker(load, servers):
     assert not any([send_alert(email_utils) for _ in range(4)])
     assert servers.gmail.logins == 2 * 2
     assert email_utils.is_smtp_circuit_open()
+
+
+# --- Gmail's own refusals, with or without a primary provider ---
+
+
+@pytest.fixture(params=["gmail only", "primary down"])
+def load_gmail_last(request, load, servers, primary_settings):
+    """Loads email_utils so that every email ends up at Gmail."""
+    if request.param == "gmail only":
+        return load
+    servers.primary.stop()
+    return lambda **settings: load(**primary_settings, **settings)
+
+
+@pytest.mark.parametrize("stage", ["recipient_reply", "data_reply"])
+@pytest.mark.parametrize("reply", BAD_RECIPIENT)
+def test_gmail_recognises_a_bad_recipient(load_gmail_last, servers, stage, reply):
+    setattr(servers.gmail, stage, reply)
+    email_utils = load_gmail_last()
+    with pytest.raises(email_utils.EmailRecipientInvalidError):
+        send_alert(email_utils)
+    assert not email_utils.is_sending_limit_reached()
+
+
+@pytest.mark.parametrize("stage", ["recipient_reply", "data_reply"])
+@pytest.mark.parametrize("reply", NOT_THE_RECIPIENT)
+def test_gmail_refusal_not_about_the_recipient(load_gmail_last, servers, stage, reply):
+    setattr(servers.gmail, stage, reply)
+    email_utils = load_gmail_last()
+    assert send_alert(email_utils) is False
+    # These are about this email, so they do use up one of its attempts
+    assert not email_utils.is_sending_limit_reached()
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        GMAIL_LIMIT,
+        "550 5.4.5 Daily user sending quota exceeded.",
+        "550 5.4.5 Daily SMTP relay limit exceeded for user.",
+        "550 5.7.1 Daily SMTP relay sending limit exceeded for this customer.",
+    ],
+)
+def test_gmail_sending_limit_pauses_gmail(load_gmail_last, servers, reply):
+    servers.gmail.data_reply = reply
+    email_utils = load_gmail_last(SMTP_CIRCUIT_FAILURE_THRESHOLD=1)
+    assert not any([send_alert(email_utils) for _ in range(3)])
+    assert servers.gmail.attempts == 1
+    assert email_utils.is_smtp_circuit_open()
+    assert email_utils.is_sending_limit_reached()
+
+    servers.gmail.data_reply = "250 OK"
+    end_limit_pause(email_utils._providers[-1])
+    assert send_alert(email_utils)
+    assert not email_utils.is_sending_limit_reached()
+
+
+def test_gmail_limit_does_not_block_a_working_primary(load, servers, primary_settings):
+    email_utils = load(**primary_settings)
+    email_utils._providers[-1].circuit.record_sending_limit()
+    assert not email_utils.is_sending_limit_reached()
+    assert send_alert(email_utils)
+    assert len(servers.primary.messages) == 1
+
+
+# --- What happens to a watch ---
+
+
+@pytest.fixture
+def watch_client(load, monkeypatch, tmp_path):
+    """Returns a function that makes the real client with two watches on an open section."""
+
+    def _make():
+        email_utils = load(NOTIFY_BACKOFF_MAX_SECONDS=0)
+        module = importlib.import_module(f"{PACKAGE}.timetable_client")
+        client_class = module.McMasterTimetableClient
+        monkeypatch.setattr(client_class, "_initialize", lambda self: None)
+        monkeypatch.setattr(client_class, "start_periodic_tasks", lambda *args: None)
+        client = client_class(db_path=str(tmp_path / "watches.db"))
+        client.terms = [{"id": "1", "name": "Fall"}]
+        section = {
+            "section": "C01",
+            "key": "key",
+            "open_seats": 1,
+            "total_seats": 9,
+            "block_type": "LEC",
+        }
+        client.fetcher = types.SimpleNamespace(
+            fetch_course_details=lambda *args, **kwargs: {"MATH 1": {"LEC": [section]}}
+        )
+        for name in ("one", "two"):
+            client.storage.add_or_update_request(
+                f"{name}@school.example", "1", "MATH 1", "key", "LEC C01"
+            )
+        return email_utils, client
+
+    return _make
+
+
+def check_watches(client):
+    """Runs one check and sends what it queued. Returns each watch's status."""
+    client._check_watched_courses()
+    client.notification_queue.put(None)
+    client._notification_worker()
+    with closing(sqlite3.connect(client.db_path)) as conn:
+        return [row[0] for row in conn.execute("SELECT status FROM watch_requests")]
+
+
+def test_watches_outlast_gmails_sending_limit(watch_client, servers):
+    servers.gmail.data_reply = GMAIL_LIMIT
+    email_utils, client = watch_client()
+    for _ in range(40):  # more than NOTIFY_MAX_ATTEMPTS
+        assert check_watches(client) == ["pending", "pending"]
+        end_limit_pause(email_utils._providers[-1])
+    assert servers.gmail.attempts == 40  # one try per pause, not one per watch
+
+    servers.gmail.data_reply = "250 OK"
+    assert check_watches(client) == ["notified", "notified"]
+    assert len(servers.gmail.messages) == 2
+
+
+def test_bad_recipient_still_ends_the_watch(watch_client, servers):
+    servers.gmail.recipient_reply = BAD_RECIPIENT[0]
+    _, client = watch_client()
+    assert check_watches(client) == ["error", "error"]
+
+
+def test_other_refusals_still_end_the_watch_in_the_end(watch_client, servers):
+    servers.gmail.data_reply = "550 5.7.1 This message is likely unsolicited email."
+    email_utils, client = watch_client()
+    for _ in range(email_utils.SMTP_CIRCUIT_FAILURE_THRESHOLD * 20):
+        statuses = check_watches(client)
+        email_utils._providers[-1].circuit._open_until = 0.0
+    assert statuses == ["error", "error"]

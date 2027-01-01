@@ -47,6 +47,9 @@ SMTP_PORT = 465
 SMTP_CONNECT_TIMEOUT_SECONDS = 20
 # Recycle persistent connections before Gmail idles them out (~10 min).
 SMTP_CONNECTION_MAX_AGE_SECONDS = 540
+# How long to leave a provider alone after it says that a sending limit is reached.
+# Gmail's limit can lift at any time within 24 hours, so this is kept short.
+SENDING_LIMIT_PAUSE_SECONDS = 15 * 60
 
 # Plain-text counterpart of TEMPLATE_FILENAME
 NOTIFICATION_TEXT_TEMPLATE = "notification_template.txt"
@@ -104,10 +107,25 @@ class _CircuitBreaker:
         self._lock = threading.Lock()
         self._consecutive_failures = 0
         self._open_until = 0.0
+        self._limited_until = 0.0
 
     def is_open(self) -> bool:
         with self._lock:
             return time.monotonic() < self._open_until
+
+    def is_limited(self) -> bool:
+        """Whether it is open because the provider's sending limit is reached."""
+        with self._lock:
+            return time.monotonic() < self._limited_until
+
+    def record_sending_limit(self):
+        with self._lock:
+            self._limited_until = time.monotonic() + SENDING_LIMIT_PAUSE_SECONDS
+            self._open_until = self._limited_until
+        log.error(
+            f"The sending limit of {self._provider_name} is reached. Pausing its sends "
+            f"for {SENDING_LIMIT_PAUSE_SECONDS}s."
+        )
 
     def record_success(self):
         with self._lock:
@@ -118,9 +136,12 @@ class _CircuitBreaker:
                 )
             self._consecutive_failures = 0
             self._open_until = 0.0
+            self._limited_until = 0.0
 
     def record_failure(self):
         with self._lock:
+            if time.monotonic() < self._limited_until:
+                return  # Already paused, and the provider itself works
             self._consecutive_failures += 1
             if (
                 self._consecutive_failures >= SMTP_CIRCUIT_FAILURE_THRESHOLD
@@ -209,6 +230,15 @@ def is_smtp_circuit_open() -> bool:
         )
         for provider in _providers
     )
+
+
+def is_sending_limit_reached() -> bool:
+    """
+    Returns True if no email can be sent now and the last resort, Gmail, is at its
+    sending limit. A failed send then says nothing about that email, so it shouldn't
+    use up one of the request's attempts.
+    """
+    return _providers[-1].circuit.is_limited() and is_smtp_circuit_open()
 
 
 # --- Daily Send Cap Warning ---
@@ -477,11 +507,14 @@ def _is_clearly_bad_recipient(error: str) -> bool:
     codes (550, 553...) for all of these. When in doubt the answer is no, because
     yes permanently fails the user's watch.
     """
-    enhanced_code = re.search(r"\b5\.\d{1,3}\.\d{1,3}\b", error)
+    text = error.lower()
+    enhanced_code = re.search(r"\b5\.\d{1,3}\.\d{1,3}\b", text)
     if enhanced_code:
+        if enhanced_code.group() == "5.2.1":
+            # Gmail also uses this one for mailboxes that get too much email
+            return re.search(r"inactive|disabled", text) is not None
         # RFC 3463: bad mailbox, bad domain, bad syntax, moved, no mail accepted
         return enhanced_code.group() in {"5.1.1", "5.1.2", "5.1.3", "5.1.6", "5.1.10"}
-    text = error.lower()
     if re.search(r"sender|from|quota|limit|credit|suspend|polic|spam|block|auth", text):
         return False
     return any(
@@ -498,6 +531,19 @@ def _is_clearly_bad_recipient(error: str) -> bool:
     )
 
 
+def _is_sending_limit(error: str) -> bool:
+    """
+    Whether a reply says that our account can't send more for now, for example
+    Gmail's "550-5.4.5 Daily user sending limit exceeded" or Resend's "You have
+    exceeded your monthly email sending quota". A full mailbox ("over quota") or
+    sending too fast is something else.
+    """
+    return (
+        re.search(r"\b5\.4\.5\b|\b(daily|monthly)\b.*\b(limit|quota)\b", error.lower())
+        is not None
+    )
+
+
 def _perform_smtp_send(
     smtp: smtplib.SMTP,
     provider: _Provider,
@@ -511,9 +557,6 @@ def _perform_smtp_send(
     Raises EmailRecipientInvalidError for permanent recipient errors.
     Returns False for other transient/non-recipient-permanent send failures.
     """
-    # Gmail on its own keeps its broader rule for what counts as a bad recipient. With
-    # a primary provider, a wrong guess would also skip the backup.
-    be_strict = len(_providers) > 1
     em.replace_header("From", _from_header(provider.sender))
     try:
         smtp.sendmail(provider.sender, email_address, em.as_string())
@@ -538,9 +581,7 @@ def _perform_smtp_send(
                 msg_bytes.decode("utf-8", errors="replace").replace("\n", " ").strip()
             )
             # 5xx codes are permanent errors
-            if 500 <= code < 600 and (
-                not be_strict or _is_clearly_bad_recipient(msg_str)
-            ):
+            if 500 <= code < 600 and _is_clearly_bad_recipient(msg_str):
                 log.error(
                     f"Permanent SMTP error {code} (RecipientsRefused) from {provider.name} for recipient {email_address}: {msg_str}"
                 )
@@ -548,7 +589,9 @@ def _perform_smtp_send(
                 raise EmailRecipientInvalidError(
                     email_address, f"{code} {msg_str}", original_exception=e
                 ) from e
-            else:  # Non-permanent error for our recipient
+            else:  # Non-permanent error, or not about our recipient
+                if _is_sending_limit(msg_str):
+                    provider.circuit.record_sending_limit()
                 log.warning(
                     f"SMTP error {code} (RecipientsRefused) from {provider.name} for recipient {email_address}: {msg_str}. Will retry."
                 )
@@ -571,6 +614,8 @@ def _perform_smtp_send(
         log.error(
             f"SMTP Sender {e.sender} refused by {provider.name} with code {e.smtp_code}: {msg_str}. System issue, request will retry."
         )
+        if _is_sending_limit(msg_str):
+            provider.circuit.record_sending_limit()
         # raise NotificationSystemError(f"Sender {e.sender} refused: {e.smtp_code} {msg_str}", original_exception=e) # Option
         return False
     except smtplib.SMTPDataError as e:
@@ -587,23 +632,8 @@ def _perform_smtp_send(
         )
         if 500 <= e.smtp_code < 600:  # Permanent error
             # Check if this is the "553 5.1.3 The recipient address..." error or similar.
-            # Common codes: 550 (User unknown), 553 (Address syntax / invalid address)
-            if (
-                _is_clearly_bad_recipient(msg_str)
-                if be_strict
-                else e.smtp_code in [550, 553]
-                or any(
-                    keyword in msg_str.lower()
-                    for keyword in [
-                        "recipient",
-                        "address",
-                        "rfc 5321",
-                        "user unknown",
-                        "no such user",
-                        "mailbox unavailable",
-                    ]
-                )
-            ):
+            # The basic code isn't enough: 550 is also used for our own sending limit.
+            if _is_clearly_bad_recipient(msg_str):
                 log.error(
                     f"Permanent SMTP data error {e.smtp_code} from {provider.name} likely due to invalid recipient {email_address}: {msg_str}"
                 )
@@ -620,6 +650,8 @@ def _perform_smtp_send(
             log.warning(
                 f"Temporary SMTP data error {e.smtp_code} from {provider.name} sending to {email_address}: {msg_str}. Will retry."
             )
+        if _is_sending_limit(msg_str):
+            provider.circuit.record_sending_limit()
         return False  # Default to retry unless EmailRecipientInvalidError was raised
     except smtplib.SMTPException as e:  # Catch-all for other smtplib errors
         log.error(

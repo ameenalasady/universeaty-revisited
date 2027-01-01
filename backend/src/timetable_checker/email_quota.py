@@ -8,18 +8,20 @@ from contextlib import closing
 
 log = logging.getLogger(__name__)
 
-_WINDOW_SECONDS = 24 * 60 * 60
+_DAY_SECONDS = 24 * 60 * 60
+
+
+def _today_start() -> float:
+    """The last midnight in UTC."""
+    return time.time() // _DAY_SECONDS * _DAY_SECONDS
 
 
 class DailyQuota:
     """
-    Counts the emails handed to one provider in the last 24 hours, in SQLite so
-    the count survives a restart.
-
-    The window is rolling because Brevo doesn't document when its day starts. At
-    most `limit` emails in any 24 hours also means at most `limit` in any calendar
-    day, whatever the time zone. Going over must be avoided rather than detected:
-    Brevo accepts the extra emails and holds them back instead of refusing them.
+    Counts the emails handed to one provider since midnight UTC, which is when
+    Resend resets its daily quota. The count is kept in SQLite so that it survives
+    a restart. It can be lower than the provider's own count, which may include
+    other emails; the provider then refuses ours and the caller has to handle that.
     """
 
     def __init__(self, provider: str, limit: int, db_path: str):
@@ -44,8 +46,8 @@ class DailyQuota:
     def _count(self, conn: sqlite3.Connection) -> int:
         return conn.execute(
             "SELECT COUNT(*) FROM email_provider_sends "
-            "WHERE provider = ? AND sent_at > ?",
-            (self._provider, time.time() - _WINDOW_SECONDS),
+            "WHERE provider = ? AND sent_at >= ?",
+            (self._provider, _today_start()),
         ).fetchone()[0]
 
     def has_room(self, keep_free: int = 0) -> bool:
@@ -67,8 +69,8 @@ class DailyQuota:
             with self._lock, closing(self._connect()) as conn:
                 conn.execute("BEGIN IMMEDIATE")
                 conn.execute(
-                    "DELETE FROM email_provider_sends WHERE sent_at <= ?",
-                    (time.time() - _WINDOW_SECONDS,),
+                    "DELETE FROM email_provider_sends WHERE sent_at < ?",
+                    (_today_start(),),
                 )
                 reservation = None
                 if self._count(conn) < self._limit - keep_free:

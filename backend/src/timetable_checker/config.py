@@ -73,7 +73,7 @@ if EMAIL_REPLY_TO and not _looks_like_email(EMAIL_REPLY_TO):
     )
     EMAIL_REPLY_TO = ""
 
-# Optional primary SMTP provider (e.g. Brevo). When it is set up, emails go through
+# Optional primary SMTP provider (e.g. Resend). When it is set up, emails go through
 # it first and the Gmail account above becomes the backup. See backend/EMAIL_SETUP.md.
 _primary_problems: list[str] = []
 
@@ -103,10 +103,10 @@ PRIMARY_SMTP_PASSWORD = _primary_text("PRIMARY_SMTP_PASSWORD")
 PRIMARY_SMTP_SENDER = _primary_text("PRIMARY_SMTP_SENDER")
 if PRIMARY_SMTP_SENDER and not _looks_like_email(PRIMARY_SMTP_SENDER):
     _primary_problems.append("PRIMARY_SMTP_SENDER is not a plain email address")
-# Most emails to send through it in any 24 hours; the rest go through Gmail
-PRIMARY_SMTP_DAILY_LIMIT = _primary_int("PRIMARY_SMTP_DAILY_LIMIT", 300, 1)
+# Most emails to send through it per UTC day; the rest go through Gmail
+PRIMARY_SMTP_DAILY_LIMIT = _primary_int("PRIMARY_SMTP_DAILY_LIMIT", 100, 1)
 # Part of the daily limit that only access codes may use
-PRIMARY_SMTP_AUTH_RESERVE = _primary_int("PRIMARY_SMTP_AUTH_RESERVE", 30, 0)
+PRIMARY_SMTP_AUTH_RESERVE = _primary_int("PRIMARY_SMTP_AUTH_RESERVE", 20, 0)
 if PRIMARY_SMTP_AUTH_RESERVE >= PRIMARY_SMTP_DAILY_LIMIT:
     _primary_problems.append(
         "PRIMARY_SMTP_AUTH_RESERVE is not below PRIMARY_SMTP_DAILY_LIMIT"
