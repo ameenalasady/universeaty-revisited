@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useLayoutEffect, useRef } from "react";
+import React, { useState, useCallback, useEffect, useLayoutEffect, useRef } from "react";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -11,19 +11,86 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Loader2, Mail, Eye, XCircle } from "lucide-react";
+import { Loader2, LucideIcon, Mail, Eye, Phone, XCircle } from "lucide-react";
 import { useMediaQuery } from "@/hooks/useMediaQuery";
 import { useVisibleViewport } from "@/hooks/useVisibleViewport";
 import { cn } from "@/lib/utils";
-import { CourseDetailsSection } from "@/services/api";
-import { toast } from "sonner";
+import { CourseDetailsSection, WatchContacts } from "@/services/api";
 
-// Least visible height (px) that fits the email input above the pinned buttons.
+// Least visible height (px) that fits an input above the pinned buttons.
 // The sheet stacks its buttons, so it needs more room than the centered dialog.
 const MIN_PINNED_HEIGHT_SHEET = 220;
 const MIN_PINNED_HEIGHT_DIALOG = 112;
 // Below this visible height (a landscape phone with its keyboard open), tighten the padding.
 const COMPACT_HEIGHT = 200;
+
+const isValidEmail = (value: string) => /\S+@\S+\.\S+/.test(value);
+// Ten digits, maybe after a 1. The backend checks that the area code is Canadian.
+const isValidPhone = (value: string) => /^1?\d{10}$/.test(value.replace(/[\s().+-]/g, ""));
+
+interface ContactFieldProps extends React.ComponentProps<typeof Input> {
+  id: string;
+  label: string;
+  icon: LucideIcon;
+  /** Shown once the person has left the field */
+  error?: string | false;
+  /** Scrolls the focused input into view */
+  reveal: () => void;
+}
+
+/** An input with its label, an error and, as children, a note. */
+const ContactField: React.FC<ContactFieldProps> = ({
+  id,
+  label,
+  icon: Icon,
+  error,
+  reveal,
+  children,
+  ...inputProps
+}) => {
+  const [wasLeft, setWasLeft] = useState(false);
+  const shownError = wasLeft && error;
+  // An error can push the input that was just tapped behind the buttons
+  useLayoutEffect(reveal, [reveal, shownError]);
+  const noteId = shownError || children ? `${id}-note` : undefined;
+
+  return (
+    <div className="grid grid-cols-1 gap-2 sm:grid-cols-4 sm:gap-x-4">
+      <Label htmlFor={id} className="text-left sm:h-9 sm:justify-end sm:text-right">
+        {label}
+      </Label>
+      <div className="relative sm:col-span-3">
+        <Icon className="absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+        <Input
+          id={id}
+          // iOS Safari pans the page to a tapped input. The dialog moves itself
+          // above the keyboard, so take focus first and skip that pan.
+          onMouseDown={(e) => e.currentTarget.focus({ preventScroll: true })}
+          onFocus={reveal}
+          onBlur={() => setWasLeft(true)}
+          // iOS zooms the page when a focused input's text is smaller than 16px
+          className="h-11 pl-8 pointer-coarse:text-base sm:h-9"
+          aria-invalid={!!shownError}
+          aria-describedby={noteId}
+          {...inputProps}
+        />
+      </div>
+      {noteId && (
+        <div
+          id={noteId}
+          className="space-y-2 text-xs leading-relaxed text-muted-foreground sm:col-span-3 sm:col-start-2"
+        >
+          {shownError && (
+            <p role="alert" className="text-destructive">
+              {shownError}
+            </p>
+          )}
+          {children}
+        </div>
+      )}
+    </div>
+  );
+};
 
 interface WatchSectionDialogProps {
   isOpen: boolean;
@@ -33,7 +100,9 @@ interface WatchSectionDialogProps {
   isBatch?: boolean;
   termName: string;
   courseCode: string;
-  onSubmit: (email: string) => void;
+  /** Whether to ask for a phone number too. Without it, only email is mentioned. */
+  offersTexts: boolean;
+  onSubmit: (contacts: WatchContacts) => void;
   isPending: boolean;
 }
 
@@ -45,12 +114,12 @@ export const WatchSectionDialog: React.FC<WatchSectionDialogProps> = ({
   isBatch = false,
   termName,
   courseCode,
+  offersTexts,
   onSubmit,
   isPending,
 }) => {
   const [email, setEmail] = useState("");
-  const [isValidEmail, setIsValidEmail] = useState(false);
-  const inputRef = useRef<HTMLInputElement>(null);
+  const [phone, setPhone] = useState("");
   const footerRef = useRef<HTMLDivElement>(null);
 
   const isTouch = useMediaQuery("(pointer: coarse)");
@@ -61,25 +130,28 @@ export const WatchSectionDialog: React.FC<WatchSectionDialogProps> = ({
   const isFooterPinned =
     visibleHeight >= (isSheet ? MIN_PINNED_HEIGHT_SHEET : MIN_PINNED_HEIGHT_DIALOG);
 
-  // This effect runs when the dialog opens to pre-populate the email from localStorage
+  // This effect runs when the dialog opens to pre-populate the fields from localStorage
   useEffect(() => {
     if (isOpen) {
-      const savedEmail = localStorage.getItem("universeaty_userEmail") || "";
-      setEmail(savedEmail);
+      setEmail(localStorage.getItem("universeaty_userEmail") || "");
+      setPhone((offersTexts && localStorage.getItem("universeaty_userPhone")) || "");
     }
-  }, [isOpen]);
+  }, [isOpen, offersTexts]);
 
-  // This effect validates the email whenever it changes, either from pre-population or user input.
-  useEffect(() => {
-    setIsValidEmail(email.trim() !== "" && /\S+@\S+\.\S+/.test(email));
-  }, [email]);
+  const contacts: WatchContacts = {
+    email: email.trim() || undefined,
+    phone: phone.trim() || undefined,
+  };
+  const isEmailWrong = !!contacts.email && !isValidEmail(contacts.email);
+  const isPhoneWrong = !!contacts.phone && !isValidPhone(contacts.phone);
+  const canSubmit = (!!contacts.email || !!contacts.phone) && !isEmailWrong && !isPhoneWrong;
 
-  // When the keyboard opens, scroll the dialog (not the page) so the input stays in view.
-  useLayoutEffect(() => {
-    const input = inputRef.current;
+  // Scrolls the dialog (not the page) so the focused input stays in view.
+  const revealInput = useCallback(() => {
+    const input = document.activeElement;
     const footer = footerRef.current;
-    const dialog = input?.closest<HTMLElement>("[role=dialog]");
-    if (!input || !footer || !dialog || document.activeElement !== input) return;
+    const dialog = footer?.closest<HTMLElement>("[role=dialog]");
+    if (!footer || !dialog || input?.tagName !== "INPUT" || !dialog.contains(input)) return;
 
     const margin = 8;
     const inputRect = input.getBoundingClientRect();
@@ -90,20 +162,19 @@ export const WatchSectionDialog: React.FC<WatchSectionDialogProps> = ({
     } else if (below > 0) {
       dialog.scrollTop += below;
     }
-  }, [visibleHeight, isFooterPinned]);
+  }, [isFooterPinned]);
+
+  // When the keyboard opens or changes its height
+  useLayoutEffect(revealInput, [visibleHeight, revealInput]);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!isValidEmail || isPending) {
-      if (!isValidEmail)
-        toast.error("Invalid Email", { description: "Please enter a valid email address." });
-      return;
-    }
+    if (!canSubmit || isPending) return;
     // For single requests, ensure section is valid. For batch, ensure sections array has items.
     if ((!isBatch && !section) || (isBatch && sections.length === 0)) {
       return;
     }
-    onSubmit(email);
+    onSubmit(contacts);
   };
 
   if (!isOpen) return null;
@@ -154,7 +225,7 @@ export const WatchSectionDialog: React.FC<WatchSectionDialogProps> = ({
             <DialogDescription>
               {isBatch ? (
                 <>
-                  Get notified via email when a seat opens in{" "}
+                  Get notified{!offersTexts && " via email"} when a seat opens in{" "}
                   <span className="font-semibold">
                     ANY of the {sections.length} closed sections
                   </span>{" "}
@@ -163,44 +234,57 @@ export const WatchSectionDialog: React.FC<WatchSectionDialogProps> = ({
                 </>
               ) : (
                 <>
-                  Get notified via email when a seat opens in{" "}
+                  Get notified{!offersTexts && " via email"} when a seat opens in{" "}
                   <span className="font-semibold">
                     {courseCode} {section?.block_type} {section?.section} ({section?.key})
                   </span>{" "}
                   for the <span className="font-semibold">{termName}</span> term.
                 </>
               )}
+              {offersTexts && " Enter your email, your phone number or both."}
             </DialogDescription>
           </DialogHeader>
           <div className="grid gap-4 pt-4">
-            <div className="grid grid-cols-1 gap-2 sm:grid-cols-4 sm:items-center sm:gap-4">
-              <Label htmlFor="email" className="text-left sm:text-right">
-                Email
-              </Label>
-              <div className="relative sm:col-span-3">
-                <Mail className="absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-                <Input
-                  ref={inputRef}
-                  id="email"
-                  type="email"
-                  placeholder="you@example.com"
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  // iOS Safari pans the page to a tapped input. The dialog moves itself
-                  // above the keyboard, so take focus first and skip that pan.
-                  onMouseDown={(e) => e.currentTarget.focus({ preventScroll: true })}
-                  // iOS zooms the page when a focused input's text is smaller than 16px
-                  className="h-11 pl-8 pointer-coarse:text-base sm:h-9"
-                  required
-                  aria-required="true"
-                  aria-label="Email address for notification"
-                  disabled={isPending}
-                />
-              </div>
-            </div>
+            <ContactField
+              id="email"
+              type="email"
+              label="Email"
+              icon={Mail}
+              placeholder="you@example.com"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              reveal={revealInput}
+              error={offersTexts && isEmailWrong && "Enter a full email address."}
+              required={!offersTexts}
+              aria-label="Email address for notification"
+              disabled={isPending}
+            />
+            {offersTexts && (
+              <ContactField
+                id="phone"
+                type="tel"
+                autoComplete="tel"
+                label="Phone"
+                icon={Phone}
+                placeholder="905 555 0123"
+                value={phone}
+                onChange={(e) => setPhone(e.target.value)}
+                reveal={revealInput}
+                error={isPhoneWrong && "Enter a Canadian mobile number with its area code."}
+                aria-label="Canadian mobile number for texts"
+                disabled={isPending}
+              >
+                <p>
+                  Canadian mobile numbers only. By entering one, you agree to get texts about seats
+                  you watch, at any hour. Message and data rates may apply. Reply STOP to end.
+                </p>
+              </ContactField>
+            )}
             <p className="text-xs leading-relaxed text-muted-foreground">
-              Alerts can land in your spam folder, so check there too. If you find one, mark it as
-              &ldquo;Not spam&rdquo;.
+              {offersTexts &&
+                "Texts stop when our credit for them runs out, so it's safest to enter your email too. "}
+              {offersTexts ? "Email alerts" : "Alerts"} can land in your spam folder, so check there
+              too. If you find one, mark it as &ldquo;Not spam&rdquo;.
             </p>
           </div>
           <DialogFooter
@@ -223,7 +307,7 @@ export const WatchSectionDialog: React.FC<WatchSectionDialogProps> = ({
             </DialogClose>
             <Button
               type="submit"
-              disabled={isPending || !isValidEmail}
+              disabled={isPending || !canSubmit}
               aria-label="Submit watch request for this section"
               className="h-11 rounded-lg sm:h-9"
             >

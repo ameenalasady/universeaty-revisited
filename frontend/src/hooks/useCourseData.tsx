@@ -7,6 +7,7 @@ import {
   getCourseStats,
   getSectionHistory,
   getTermbundle,
+  getTextsAvailable,
   Term,
   CourseDetails,
   WatchRequestPayload,
@@ -107,6 +108,15 @@ export const useSectionHistory = (
     enabled: !!termId && !!courseCode && !!sectionKey && enabled,
     staleTime: 1000 * 60 * 1, // Cache for 1 minute
     refetchOnWindowFocus: false,
+  });
+};
+
+export const useTextsAvailable = () => {
+  return useQuery<boolean, Error>({
+    queryKey: ["textsAvailable"],
+    queryFn: getTextsAvailable,
+    staleTime: 1000 * 60 * 1,
+    retry: false, // Until it is known, only email is offered
   });
 };
 

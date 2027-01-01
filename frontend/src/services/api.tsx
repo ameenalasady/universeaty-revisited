@@ -76,8 +76,14 @@ export interface CourseDetails {
   offering?: CourseOffering;
 }
 
-export interface WatchRequestPayload {
-  email: string;
+/** Whom to alert. Needs at least one of them. */
+export interface WatchContacts {
+  email?: string;
+  /** Send only after showing the terms: it is recorded as the person's consent. */
+  phone?: string;
+}
+
+export interface WatchRequestPayload extends WatchContacts {
   term_id: string;
   course_code: string;
   section_key: string;
@@ -88,8 +94,7 @@ export interface WatchResponse {
   // error?: string; // No longer needed here if we throw errors
 }
 
-export interface WatchBatchRequestPayload {
-  email: string;
+export interface WatchBatchRequestPayload extends WatchContacts {
   term_id: string;
   course_code: string;
   section_keys: string[];
@@ -249,7 +254,7 @@ export const getCourseDetails = async (
 /**
  * === API Function: Add Watch Request ===
  * Sends a POST request to the `/watch` endpoint to add a new course watch request.
- * Includes the payload (email, term, course, section key) in the request body as JSON.
+ * Includes the payload (email, phone or both, term, course, section key) in the request body as JSON.
  * This function will now throw an error on failure, to be caught by React Query's `useMutation`.
  * It returns a `WatchResponse` object containing a `message` on success.
  * It also includes a try-catch block for network errors during the fetch itself,
@@ -452,6 +457,7 @@ export interface UserWatch {
   status: string;
   created_at: string;
   notified_at: string | null;
+  phone_digits?: string | null; // Last digits of the number it also texts
 }
 
 export const requestAuthCode = async (payload: AuthRequestPayload): Promise<AuthResponse> => {
@@ -520,41 +526,17 @@ export const stopAlerts = async (token: string): Promise<{ message: string }> =>
 
 // === Text Message Alerts ===
 
-export interface SmsStatus {
-  /** "off" means this server doesn't send texts; nothing else is set then. */
-  status: "off" | "available" | "used_up" | "paused";
-  phone?: {
-    last_digits: string;
-    enabled: boolean;
-    off_reason: "user" | "stopped" | "undeliverable" | null;
-  } | null;
-  /** Last digits of a number that still has to be confirmed */
-  code_sent_to?: string | null;
-  daily_limit?: number;
-  total_limit?: number;
-  texts_left?: number;
-}
-
-const smsRequest = async (method: string, path = "", body?: object): Promise<SmsStatus> => {
-  const response = await fetch(`${API_BASE_URL}/user/sms${path}`, {
-    method,
-    credentials: "include", // Needed to send the HTTPOnly cookie
-    ...(body && {
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-    }),
-  });
-  return handleResponse<SmsStatus>(response);
+/** Whether a watch can have a phone number. An older backend doesn't have this endpoint. */
+export const getTextsAvailable = async (): Promise<boolean> => {
+  const response = await fetch(`${API_BASE_URL}/sms`);
+  return response.ok && (await response.json()).available === true;
 };
 
-export const getSmsStatus = () => smsRequest("GET");
-
-/** Call only after showing the terms: `agreed` is recorded as the person's consent. */
-export const requestSmsCode = (phone: string) =>
-  smsRequest("POST", "/code", { phone, agreed: true });
-
-export const confirmSmsCode = (code: string) => smsRequest("POST", "/confirm", { code });
-
-export const setSmsEnabled = (enabled: boolean) => smsRequest("PUT", "", { enabled });
-
-export const removeSmsNumber = () => smsRequest("DELETE");
+/** Deletes the phone number from all of the user's watches, which go on by email. */
+export const stopTexts = async (): Promise<{ message: string }> => {
+  const response = await fetch(`${API_BASE_URL}/user/sms`, {
+    method: "DELETE",
+    credentials: "include", // Needed to send the HTTPOnly cookie
+  });
+  return handleResponse<{ message: string }>(response);
+};
