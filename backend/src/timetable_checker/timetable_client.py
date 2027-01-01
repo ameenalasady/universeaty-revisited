@@ -1393,6 +1393,12 @@ class McMasterTimetableClient:
             log.info(
                 f"Notification worker: marked request {req_ids[0]} as notified{others}."
             )
+        elif email_utils.is_sending_limit_reached():
+            # Not about this alert, so it doesn't use up the requests' attempts
+            log.warning(
+                f"Notification worker: sending limit reached, requests {req_ids} stay pending."
+            )
+            return
         else:
             # Leave the requests pending; the check loop retries on its own schedule
             log.warning(
