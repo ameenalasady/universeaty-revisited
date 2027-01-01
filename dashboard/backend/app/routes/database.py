@@ -10,6 +10,18 @@ database_bp = Blueprint("database", __name__)
 VALID_STATUSES = {"pending", "notified", "error", "cancelled"}
 MAX_LIMIT = 100
 
+# Watches with only a phone number have "phone:" and a hash of it in place of an email
+# address, and a status of their own while they are pending
+WATCHES = """(
+    SELECT id, term_id, course_code, section_key, section_display,
+           CASE WHEN email LIKE 'phone:%'
+                THEN 'Phone only (' || substr(email, 7, 8) || ')' ELSE email END AS email,
+           CASE status WHEN 'pending_text' THEN 'pending' ELSE status END AS status,
+           created_at, last_checked_at, notified_at, notify_fail_count,
+           last_notify_attempt_at
+    FROM watch_requests
+)"""
+
 
 def get_readonly_db_connection():
     db_uri = f"file:{DATABASE_PATH}?mode=ro"
@@ -38,7 +50,7 @@ def _overview_payload():
         total_watches = cursor.fetchone()["total"]
 
         cursor.execute(
-            "SELECT status, COUNT(*) as count FROM watch_requests GROUP BY status"
+            f"SELECT status, COUNT(*) as count FROM {WATCHES} GROUP BY status"
         )
         status_counts = {row["status"]: row["count"] for row in cursor.fetchall()}
         for status_key in VALID_STATUSES:
@@ -77,7 +89,7 @@ def _overview_payload():
         openings_7d = cursor.fetchone()["count"]
 
         cursor.execute(
-            "SELECT MIN(created_at) as ts FROM watch_requests WHERE status = 'pending'"
+            f"SELECT MIN(created_at) as ts FROM {WATCHES} WHERE status = 'pending'"
         )
         oldest_pending = cursor.fetchone()["ts"]
 
@@ -185,11 +197,11 @@ def _top_payload():
         cursor = conn.cursor()
 
         cursor.execute(
-            """SELECT course_code, COUNT(*) as watch_count,
+            f"""SELECT course_code, COUNT(*) as watch_count,
                       COUNT(DISTINCT email) as users,
                       SUM(CASE WHEN status = 'notified' THEN 1 ELSE 0 END) as notified,
                       SUM(CASE WHEN status = 'pending' THEN 1 ELSE 0 END) as pending
-               FROM watch_requests
+               FROM {WATCHES}
                GROUP BY course_code ORDER BY watch_count DESC LIMIT 10"""
         )
         top_courses = [dict(row) for row in cursor.fetchall()]
@@ -210,9 +222,9 @@ def _top_payload():
         top_openings = [dict(row) for row in cursor.fetchall()]
 
         cursor.execute(
-            """SELECT email, COUNT(*) as watch_count,
+            f"""SELECT email, COUNT(*) as watch_count,
                       SUM(CASE WHEN status = 'notified' THEN 1 ELSE 0 END) as notified
-               FROM watch_requests
+               FROM {WATCHES}
                GROUP BY email ORDER BY watch_count DESC LIMIT 10"""
         )
         top_users = [dict(row) for row in cursor.fetchall()]
@@ -270,7 +282,7 @@ def db_watches():
 
         offset = (page - 1) * limit
 
-        query_base = "FROM watch_requests WHERE 1=1"
+        query_base = f"FROM {WATCHES} WHERE 1=1"
         params = []
 
         if search:
