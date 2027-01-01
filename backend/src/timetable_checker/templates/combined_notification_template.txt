@@ -22,7 +22,7 @@ Register: {{ course.url }}
 {% endfor %}
 
 
-You get this alert once, and these watches have now ended. If you miss the seats, watch the sections again:
+These watches have ended. Missed the seats? Watch them again:
 {{ site_url }}
 
 {% include "alert_footer.txt" %}

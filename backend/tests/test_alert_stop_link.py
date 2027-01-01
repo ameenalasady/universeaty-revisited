@@ -299,7 +299,7 @@ def test_alert_has_one_click_headers_and_link(smtp):
     for kind in ("plain", "html"):
         body = message.get_body((kind,)).get_content()
         assert f"?stop={token}" in body
-        assert "Stop all my alerts" in body
+        assert "Stop all alerts" in body
 
 
 @pytest.mark.parametrize("url", ["", "http://api.example.com"])

@@ -99,7 +99,7 @@ def test_one_section():
         in_order = ["COMPSCI 1JC3 LEC C01", "2 seats open", "Register", "Winter 2027"]
         positions = [body.index(part) for part in [*in_order, *DETAILS.values()]]
         assert positions == sorted(positions)
-        assert "your watch has now ended" in body
+        assert "This watch has ended" in body
     assert preview(html) == " · ".join(["Winter 2027", *DETAILS.values()])
 
 
@@ -160,7 +160,7 @@ def test_several_sections_are_grouped_by_course_and_term():
         buttons
     )
     for body in (visible(html), text):
-        assert "these watches have now ended" in body
+        assert "These watches have ended" in body
 
 
 @pytest.mark.parametrize("count", [2, 6, 20, 21, 100])
@@ -302,9 +302,9 @@ def test_footer(count):
     openings = [opening(section=f"LEC C{n}") for n in range(count)]
     _, html, text = alert(*openings)
     expected = {
-        "Manage your watches": "https://universeaty.ca/?view=manage",
-        "Stop all my alerts": STOP_URL,
-        "Support the site": "https://ko-fi.com/ameenalasady",
+        "Manage watches": "https://universeaty.ca/?view=manage",
+        "Stop all alerts": STOP_URL,
+        "Support": "https://ko-fi.com/ameenalasady",
     }
     assert expected.items() <= links(html).items()
     for label, url in expected.items():
@@ -312,7 +312,7 @@ def test_footer(count):
 
     _, html, text = alert(*openings, stop_url=None)
     for body in (html, text):
-        assert "Manage your watches" in body
+        assert "Manage watches" in body
         assert not re.search(r"\bstop\b", body, re.IGNORECASE)
 
 

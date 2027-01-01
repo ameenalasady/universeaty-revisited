@@ -7,12 +7,12 @@
 <h1 class="text" style="margin:0;font-size:26px;line-height:32px;font-weight:700;color:#171717">{{ section.course_code }} {{ section.name }}</h1>
 <p class="seats" style="margin:4px 0 24px;font-size:20px;line-height:28px;font-weight:600;color:#15803d">{{ section.seats }} open</p>
 {{ ui.button(section.url, "Register in MyTimetable") }}
-<p class="muted" style="margin:12px 0 28px;font-size:15px;line-height:22px;color:#525252">Seats go fast, so register soon.</p>
+<p class="muted" style="margin:12px 0 28px;font-size:15px;line-height:22px;color:#525252">Seats go fast.</p>
 {% for detail in section.details %}
 <p class="text" style="margin:0 0 4px;font-size:16px;line-height:24px;color:#171717">{{ detail }}</p>
 {% endfor %}
 {% endblock %}
 
 {% block footer %}
-{{ ui.alert_footer("You get this alert once, and your watch has now ended. If you miss the seat,", "watch the section again", stop_url) }}
+{{ ui.alert_footer("This watch has ended. Missed the seat?", "Watch it again", stop_url) }}
 {% endblock %}

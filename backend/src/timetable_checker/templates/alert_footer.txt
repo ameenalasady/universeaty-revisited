@@ -1,10 +1,10 @@
-Manage your watches:
+Manage watches:
 {{ manage_url }}
 
 {% if stop_url %}
-Stop all my alerts:
+Stop all alerts:
 {{ stop_url }}
 
 {% endif %}
-Support the site:
+Support:
 {{ support_url }}

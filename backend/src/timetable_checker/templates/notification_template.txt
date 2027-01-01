@@ -4,14 +4,14 @@
 Register in MyTimetable:
 {{ section.url }}
 
-Seats go fast, so register soon.
+Seats go fast.
 
 {% for detail in section.details %}
 {{ detail }}
 {% endfor %}
 
 
-You get this alert once, and your watch has now ended. If you miss the seat, watch the section again:
+This watch has ended. Missed the seat? Watch it again:
 {{ site_url }}
 
 {% include "alert_footer.txt" %}
