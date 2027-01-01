@@ -28,7 +28,7 @@ from typing import Any
 
 import jwt
 import requests
-from flask import Flask, g, jsonify, request
+from flask import Flask, g, jsonify, redirect, request
 from flask_cors import CORS
 from flask_limiter import Limiter
 from flask_limiter.util import get_remote_address
@@ -61,6 +61,14 @@ This sets up file and console handlers for the entire application.
 Must be imported before the first logging call (and after config).
 """
 from . import logging_config  # noqa: E402, F401
+from .alert_links import (  # noqa: E402
+    STOP_ENDPOINT_PATH,
+    StopTokenExpiredError,
+    StopTokenInvalidError,
+    address_id,
+    stop_page_url,
+    verify_stop_token,
+)
 
 # --- Application-Specific Imports ---
 """
@@ -1659,6 +1667,63 @@ def cancel_user_watch(request_id):
     if active_client.storage.cancel_request(g.user_email, request_id):
         return jsonify({"message": "Watch request cancelled."}), 200
     return jsonify({"error": "Failed to cancel request or request not found."}), 404
+
+
+# --- Stop Link (no login) ---
+
+
+@app.route(STOP_ENDPOINT_PATH, methods=["GET"])
+@limiter.limit("60 per hour; 20 per minute")
+def open_stop_link():
+    """
+    Sends anyone who opens the unsubscribe address in a browser to the page that asks
+    for confirmation. Changes nothing: mail scanners open links on their own.
+    """
+    return redirect(stop_page_url(request.args.get("token", "")))
+
+
+# Mail providers send one-click requests for many people from a few addresses of their
+# own, so this limit is looser than the one for login.
+@app.route(STOP_ENDPOINT_PATH, methods=["POST"])
+@limiter.limit("120 per hour; 30 per minute; 5 per second")
+def stop_alerts():
+    """
+    Endpoint: POST /alerts/stop
+    Purpose: Cancels all pending watches for the address a stop token was made for.
+             Used by the site's stop page (JSON body) and by mail providers' one-click
+             unsubscribe (RFC 8058: token in the query string, form body).
+    Responses:
+        - 200 OK: Nothing is pending for the address any more. The answer is the same
+                  whether or not it had any watches, so it can't be used to find out.
+        - 400 Bad Request / 410 Gone: The token is invalid / expired.
+    """
+    token = request.args.get("token")
+    if not token and request.is_json:
+        data = request.get_json(silent=True)
+        token = data.get("token") if isinstance(data, dict) else None
+    if not token or not isinstance(token, str):
+        return jsonify({"error": "This link is not valid."}), 400
+
+    try:
+        target_id = verify_stop_token(token)
+    except StopTokenExpiredError:
+        return jsonify({"error": "This link has expired."}), 410
+    except StopTokenInvalidError:
+        return jsonify({"error": "This link is not valid."}), 400
+
+    active_client = get_client_or_abort()
+    if isinstance(active_client, tuple):
+        return active_client
+
+    try:
+        stopped = active_client.storage.stop_pending_watches(
+            lambda email: secrets.compare_digest(address_id(email), target_id)
+        )
+    except DatabaseError:
+        return jsonify({"error": "Your alerts could not be stopped. Try again."}), 500
+
+    log.info(f"Stop link used: {stopped} pending watches cancelled.")
+    return jsonify({"message": "Alerts stopped."}), 200
 
 
 # --- Error Handlers ---

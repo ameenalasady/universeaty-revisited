@@ -1,0 +1,92 @@
+{% extends "notification_template.html" %}
+{% macro seats(n) %}{{ n }} open seat{{ "" if n == 1 else "s" }}{% endmacro %}
+
+{% block alert %}
+        <p style="margin: 0 0 1.5em 0">
+          Good news! Seats have opened up in {{ total }} McMaster University
+          course sections you're monitoring with Universeaty. Seats fill quickly,
+          and availability is not guaranteed.
+        </p>
+
+        {% for course in courses %}
+        <div
+          class="details-box"
+          style="
+            background-color: #f9fafb;
+            padding: 20px;
+            border: 1px solid #e9ecef;
+            margin: 25px 0;
+            border-radius: 5px;
+            font-size: 0.95em;
+          "
+        >
+          <div style="font-size: 1.2em; font-weight: 600; color: #111111; line-height: 1.4">
+            {{ course.course_code }}
+          </div>
+          <div style="color: #555555; line-height: 1.5">
+            {{ course.term_name }} ({{ course.term_id }})
+          </div>
+
+          {% for section in course.detailed %}
+          <div style="margin-top: 14px; padding-top: 14px; border-top: 1px solid #e0e4e8; line-height: 1.5; color: #333333">
+            <div>
+              <strong style="font-weight: 600; color: #111111">{{ section.section_display }}</strong>
+              &middot;
+              <strong style="font-weight: 600; color: #1a7f37">{{ seats(section.open_seats) }}</strong>
+              {%- if section.is_online %}
+              &middot; <span style="color: #0369a1; font-weight: 600">Online</span>
+              {%- endif %}
+            </div>
+            {% if section.teacher %}
+            <div><span style="color: #555555">Instructor:</span> {{ section.teacher }}</div>
+            {% endif %}
+            {% if section.schedule %}
+            <div><span style="color: #555555">Schedule:</span> {{ section.schedule }}</div>
+            {% endif %}
+            {% if section.location %}
+            <div><span style="color: #555555">Location:</span> {{ section.location }}</div>
+            {% endif %}
+          </div>
+          {% endfor %}
+
+          {% if course.brief %}
+          <div style="margin-top: 14px; padding-top: 14px; border-top: 1px solid #e0e4e8; line-height: 1.6; color: #333333">
+            <div style="color: #555555">
+              {{ "Also open" if course.detailed else "Open" }} (see MyTimetable for details):
+            </div>
+            {% for section in course.brief -%}
+            {{ section.section_display }} ({{ seats(section.open_seats) }}){{ "" if loop.last else ", " }}
+            {%- endfor %}
+          </div>
+          {% endif %}
+
+          <div style="margin-top: 20px; text-align: center">
+            <a
+              href="{{ course.url }}"
+              target="_blank"
+              class="button"
+              style="
+                font-weight: bold;
+                text-decoration: none !important;
+                display: inline-block;
+                padding: 12px 24px;
+                background-color: #007bff;
+                color: #ffffff !important;
+                border-radius: 5px;
+                font-size: 1em;
+              "
+              >Register for {{ course.course_code }}</a
+            >
+          </div>
+        </div>
+        {% endfor %}
+
+        <p style="margin: 0; font-size: 0.85em; color: #777777">
+          Seats as of {{ check_time_str }}. Links open MyTimetable.
+        </p>
+{% endblock %}
+
+{% block reason %}You are receiving this alert because you requested to be notified
+              about open seats for these sections.{% endblock %}
+{% block scope %}receive more alerts for these requests.{% endblock %}
+{% block again %}Need to monitor these sections again, or others?{% endblock %}

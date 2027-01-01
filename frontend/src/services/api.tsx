@@ -503,3 +503,16 @@ export const cancelUserWatch = async (requestId: number): Promise<{ message: str
   });
   return handleResponse<{ message: string }>(response);
 };
+
+/**
+ * Cancels every pending watch for the address the token was made for. The token comes
+ * from the link in a seat alert email, so no login is needed.
+ */
+export const stopAlerts = async (token: string): Promise<{ message: string }> => {
+  const response = await fetch(`${API_BASE_URL}/alerts/stop`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ token }),
+  });
+  return handleResponse<{ message: string }>(response);
+};

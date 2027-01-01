@@ -7,6 +7,7 @@ import threading
 import time
 from datetime import UTC, datetime
 from email.message import EmailMessage
+from typing import Any
 
 from jinja2 import (
     Environment,
@@ -53,6 +54,13 @@ SENDING_LIMIT_PAUSE_SECONDS = 15 * 60
 
 # Plain-text counterpart of TEMPLATE_FILENAME
 NOTIFICATION_TEXT_TEMPLATE = "notification_template.txt"
+COMBINED_TEMPLATE = "combined_notification_template.html"
+COMBINED_TEXT_TEMPLATE = "combined_notification_template.txt"
+
+# How many sections a combined alert describes in full. Any others are still named,
+# with their open seats, in a short list under their course. Gmail cuts off emails
+# over about 100 KB, which would hide the stop link.
+MAX_DETAILED_SECTIONS = 20
 
 # Get a logger specific to this module
 log = logging.getLogger(__name__)
@@ -76,6 +84,26 @@ except Exception:
     log.exception(
         "FATAL: Failed to initialize Jinja2 Environment."
     )  # Log full traceback
+
+
+class _UnwrappedHeader(str):
+    """
+    A header value that is written on one line, exactly as given. By default, the email
+    library encodes long URLs as =?utf-8?q?...?= text, which mail apps don't accept in
+    List-Unsubscribe.
+    """
+
+    name: str
+
+    def __new__(cls, name: str, value: str):
+        if "\r" in value or "\n" in value:
+            raise ValueError(f"Line break in the value of the {name} header.")
+        header = super().__new__(cls, value)
+        header.name = name
+        return header
+
+    def fold(self, *, policy) -> str:
+        return f"{self.name}: {self}{policy.linesep}"
 
 
 # --- Shared Rate Limiter ---
@@ -277,6 +305,102 @@ def _record_daily_send():
 # --- Email Content Generation ---
 
 
+def _mytimetable_url(term_id: str, course_code: str) -> str:
+    return (
+        f"https://mytimetable.mcmaster.ca/criteria.jsp?term={term_id}"
+        f"&course_0_0={course_code.replace(' ', '-')}"
+    )
+
+
+def _render_alert(
+    html_template: str, text_template: str, context: dict[str, Any]
+) -> tuple[str, str] | None:
+    """Renders both versions of an alert. Returns None (logged) if that fails."""
+    if not jinja_env:  # Check if Jinja2 setup failed earlier
+        log.error("Cannot generate email content: Jinja2 environment not initialized.")
+        return None
+    try:
+        return (
+            jinja_env.get_template(html_template).render(context),
+            jinja_env.get_template(text_template).render(context),
+        )
+    except TemplateNotFound as e:
+        log.error(f"Jinja2 template '{e.name}' not found in {TEMPLATE_DIR}")
+    except TemplateSyntaxError as e:
+        log.error(f"Jinja2 template syntax error in '{e.name}': {e} (Line: {e.lineno})")
+    except Exception as e:
+        # Catch other potential rendering errors (e.g., UndefinedError)
+        log.exception(f"Error rendering Jinja2 template '{html_template}': {e}")
+    return None
+
+
+def _utc_now_str() -> str:
+    return datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S UTC")
+
+
+def create_seat_alert(
+    openings: list[dict[str, Any]], stop_url: str, check_time_str: str
+) -> tuple[str, str, str] | None:
+    """
+    Generates the subject, HTML body and plain-text body for one or more openings.
+
+    Args:
+        openings: One dict per section, with the keyword arguments of
+                  create_notification_email that describe it.
+        stop_url: The page where the recipient can stop all their alerts.
+        check_time_str: When the seats were seen, for display.
+    """
+    if len(openings) == 1:
+        return create_notification_email(
+            **openings[0], stop_url=stop_url, check_time_str=check_time_str
+        )
+    return _create_combined_email(openings, stop_url, check_time_str)
+
+
+def _create_combined_email(
+    openings: list[dict[str, Any]], stop_url: str, check_time_str: str
+) -> tuple[str, str, str] | None:
+    """Generates one alert for several sections, grouped by course and term."""
+    courses: dict[tuple[str, str], dict[str, Any]] = {}
+    for position, opening in enumerate(openings):
+        key = (opening["term_id"], opening["course_code"])
+        course = courses.setdefault(
+            key,
+            {
+                "course_code": opening["course_code"],
+                "term_name": opening["term_name"],
+                "term_id": opening["term_id"],
+                "url": _mytimetable_url(*key),
+                "detailed": [],
+                "brief": [],
+            },
+        )
+        is_detailed = position < MAX_DETAILED_SECTIONS
+        course["detailed" if is_detailed else "brief"].append(opening)
+
+    # The same course can be open in two terms
+    codes = list(dict.fromkeys(c["course_code"] for c in courses.values()))
+    if len(codes) <= 2:
+        where = " and ".join(codes)
+    else:
+        where = f"{codes[0]}, {codes[1]} and {len(codes) - 2} More"
+
+    bodies = _render_alert(
+        COMBINED_TEMPLATE,
+        COMBINED_TEXT_TEMPLATE,
+        {
+            "courses": list(courses.values()),
+            "total": len(openings),
+            "check_time_str": check_time_str,
+            "stop_url": stop_url,
+        },
+    )
+    if not bodies:
+        return None
+    subject = f"Universeaty Course Alert: {len(openings)} Sections Open in {where}"
+    return subject, *bodies
+
+
 def create_notification_email(
     course_code: str,
     term_name: str,
@@ -289,6 +413,8 @@ def create_notification_email(
     schedule: str | None = None,
     location: str | None = None,
     is_online: bool = False,
+    stop_url: str | None = None,
+    check_time_str: str | None = None,
 ) -> tuple[str, str, str] | None:
     """
     Generates the subject, HTML body and plain-text body for the course availability notification email
@@ -306,26 +432,13 @@ def create_notification_email(
         schedule: Optional formatted schedule string (e.g., "Mon 08:30-09:20").
         location: Optional room/location string.
         is_online: Whether the section is offered online.
+        stop_url: The page where the recipient can stop all their alerts.
+        check_time_str: When the seats were seen, for display. Defaults to now.
 
     Returns:
         A tuple containing (subject, html_body, text_body) if successful, otherwise None.
     """
-    if not jinja_env:  # Check if Jinja2 setup failed earlier
-        log.error("Cannot generate email content: Jinja2 environment not initialized.")
-        return None
-
     subject = f"Universeaty Course Alert: Seats Open in {course_code}"
-    check_time_str = datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S UTC")
-
-    # --- Prepare Context Data for Jinja2 ---
-
-    #    Format the course code for the URL
-    formatted_course_code_for_url = course_code.replace(" ", "-")
-
-    #    Construct the specific MyTimetable URL
-    specific_mytimetable_url = f"https://mytimetable.mcmaster.ca/criteria.jsp?term={term_id}&course_0_0={formatted_course_code_for_url}"
-    log.info(f"Constructed specific MyTimetable URL: {specific_mytimetable_url}")
-
     # This dictionary's keys must match the {{ variables }} in the template
     context = {
         "course_code": course_code,
@@ -334,35 +447,17 @@ def create_notification_email(
         "section_display": section_display,
         "section_key": section_key,
         "open_seats": open_seats,
-        "check_time_str": check_time_str,
+        "check_time_str": check_time_str or _utc_now_str(),
         "request_id": request_id,
-        "SPECIFIC_MYTIMETABLE_URL": specific_mytimetable_url,
+        "SPECIFIC_MYTIMETABLE_URL": _mytimetable_url(term_id, course_code),
         "teacher": teacher,
         "schedule": schedule,
         "location": location,
         "is_online": is_online,
+        "stop_url": stop_url,
     }
-
-    try:
-        # Load the specific template file from the environment
-        template = jinja_env.get_template(TEMPLATE_FILENAME)
-
-        # Render the template with the context data
-        html_body = template.render(context)
-        text_body = jinja_env.get_template(NOTIFICATION_TEXT_TEMPLATE).render(context)
-
-        return subject, html_body, text_body
-
-    except TemplateNotFound as e:
-        log.error(f"Jinja2 template '{e.name}' not found in {TEMPLATE_DIR}")
-        return None
-    except TemplateSyntaxError as e:
-        log.error(f"Jinja2 template syntax error in '{e.name}': {e} (Line: {e.lineno})")
-        return None
-    except Exception as e:
-        # Catch other potential rendering errors (e.g., UndefinedError)
-        log.exception(f"Error rendering Jinja2 template '{TEMPLATE_FILENAME}': {e}")
-        return None
+    bodies = _render_alert(TEMPLATE_FILENAME, NOTIFICATION_TEXT_TEMPLATE, context)
+    return (subject, *bodies) if bodies else None
 
 
 def create_auth_email(
@@ -405,7 +500,11 @@ def _from_header(sender: str) -> str:
 
 
 def _prepare_message(
-    email_address: str, subject: str, html_body: str, text_body: str
+    email_address: str,
+    subject: str,
+    html_body: str,
+    text_body: str,
+    headers: dict[str, str] | None = None,
 ) -> EmailMessage | None:
     """
     Validates inputs and builds the EmailMessage to send.
@@ -444,6 +543,8 @@ def _prepare_message(
     # which add_alternative() alone omits. Both help keep mail out of spam folders.
     em.set_content(text_body)
     em.add_alternative(html_body, subtype="html")
+    for name, value in (headers or {}).items():
+        em[name] = _UnwrappedHeader(name, value)
     return em
 
 
@@ -666,7 +767,11 @@ def _perform_smtp_send(
 
 
 def send_email(
-    email_address: str, subject: str, html_body: str, text_body: str
+    email_address: str,
+    subject: str,
+    html_body: str,
+    text_body: str,
+    headers: dict[str, str] | None = None,
 ) -> bool:
     """
     Sends a single HTML email using a new, one-shot SMTP connection.
@@ -680,7 +785,7 @@ def send_email(
     Returns False for other transient/non-recipient-permanent send failures
     (including when the circuit breaker is open).
     """
-    em = _prepare_message(email_address, subject, html_body, text_body)
+    em = _prepare_message(email_address, subject, html_body, text_body, headers)
     if em is None:
         return False
 
@@ -802,7 +907,12 @@ class PersistentSmtpSender:
         return False
 
     def send(
-        self, email_address: str, subject: str, html_body: str, text_body: str
+        self,
+        email_address: str,
+        subject: str,
+        html_body: str,
+        text_body: str,
+        headers: dict[str, str] | None = None,
     ) -> bool:
         """
         Sends one email over the reused connections, reconnecting as needed.
@@ -811,7 +921,7 @@ class PersistentSmtpSender:
         Returns False for other transient/non-recipient-permanent send failures
         (including when the circuit breaker is open).
         """
-        em = _prepare_message(email_address, subject, html_body, text_body)
+        em = _prepare_message(email_address, subject, html_body, text_body, headers)
         if em is None:
             return False
         return self._deliver(

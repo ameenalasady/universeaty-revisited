@@ -364,6 +364,7 @@
         <p style="margin: 0 0 1.5em 0">Hello,</p>
         <!-- Adjusted margin -->
 
+        {% block alert %}
         <p style="margin: 0 0 1.5em 0">
           Good news! A seat has opened up in a McMaster University course
           section you're monitoring with Universeaty.
@@ -669,6 +670,7 @@
             >Seats fill quickly – availability is not guaranteed.</span
           >
         </div>
+        {% endblock %}
 
         <!-- Notes -->
         <div class="notes" style="margin-top: 25px; font-size: 0.95em">
@@ -687,8 +689,8 @@
                 word-break: break-word;
               "
             >
-              You are receiving this alert because you requested to be notified
-              about open seats for this section.
+              {% block reason %}You are receiving this alert because you requested to be notified
+              about open seats for this section.{% endblock %}
             </li>
             <li
               style="
@@ -712,8 +714,8 @@
               <strong class="highlight" style="color: #d9534f; font-weight: 600"
                 >not</strong
               >
-              receive more alerts for this specific request (ID: {{ request_id
-              }}).
+              {% block scope %}receive more alerts for this specific request (ID: {{ request_id
+              }}).{% endblock %}
             </li>
             <li
               style="
@@ -723,7 +725,7 @@
                 word-break: break-word;
               "
             >
-              Need to monitor this section again, or others? Visit
+              {% block again %}Need to monitor this section again, or others?{% endblock %} Visit
               <a
                 href="https://universeaty.ca"
                 target="_blank"
@@ -770,6 +772,17 @@
 
           <p style="margin: 15px 0 0 0">Thank you for using Universeaty!</p>
           <p style="margin: 15px 0 5px 0"><em>The Universeaty Team</em></p>
+          {% if stop_url %}
+          <p style="margin: 20px 0 0 0">
+            Don't want these emails, or didn't ask for them?
+            <a
+              href="{{ stop_url }}"
+              target="_blank"
+              style="color: #555555; text-decoration: underline; white-space: nowrap"
+              >Stop all my alerts</a
+            >
+          </p>
+          {% endif %}
         </div>
 
         <!--[if !mso]><!-->

@@ -310,6 +310,18 @@ def test_primary_sends_alerts_and_codes(load, servers, primary_settings, caplog)
     assert "via localhost" in caplog.text
 
 
+@pytest.mark.parametrize("used", ["primary", "gmail"])
+def test_extra_headers_reach_either_provider(load, servers, primary_settings, used):
+    if used == "gmail":
+        servers.primary.stop()
+    sender = load(**primary_settings).PersistentSmtpSender()
+    header = {"List-Unsubscribe": f"<https://x.example/{'a' * 200}>"}
+    assert sender.send(STUDENT, "Seats open", "<p>Hi</p>", "Hi", headers=header)
+    sender.close()
+    _, message = getattr(servers, used).messages[0]
+    assert message["List-Unsubscribe"] == header["List-Unsubscribe"]
+
+
 def test_primary_with_implicit_tls(load, servers, primary_settings):
     tls_server = FakeServer(
         servers.certificate, "primary-login", PRIMARY_PASSWORD, True

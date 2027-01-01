@@ -120,20 +120,21 @@ export const WatchSectionDialog: React.FC<WatchSectionDialogProps> = ({
           (e.currentTarget as HTMLElement).focus({ preventScroll: true });
         }}
         style={
-          visible
+          visible?.isKeyboardOpen
             ? ({
                 "--visible-top": `${visible.top}px`,
                 "--visible-height": `${visible.height}px`,
               } as React.CSSProperties)
             : undefined
         }
-        // Percentages resolve against the layout viewport, so the offsets below are zero
-        // whenever the browser resizes the page for the keyboard by itself.
+        // The offsets below only apply where the browser does not resize the page for the
+        // keyboard. Don't animate them: the browser pans to an input that is still covered,
+        // and the dialog would overshoot and then slide back.
         className={cn(
           "max-h-[calc(var(--visible-height,100%)-1rem)] overflow-y-auto overscroll-contain outline-none",
           "sm:top-[calc(var(--visible-top,0px)+var(--visible-height,100%)/2)] sm:max-w-[425px] sm:pb-0",
           "max-sm:top-auto max-sm:bottom-[max(0px,calc(100%-var(--visible-top,0px)-var(--visible-height,100%)))]",
-          "transition-none motion-safe:max-sm:transition-[bottom]",
+          "transition-none",
           "max-sm:left-0 max-sm:right-0 max-sm:max-w-none",
           "max-sm:translate-x-0 max-sm:translate-y-0 max-sm:rounded-b-none max-sm:rounded-t-2xl",
           "max-sm:border-x-0 max-sm:border-b-0 max-sm:p-5 max-sm:pb-0",
@@ -185,6 +186,9 @@ export const WatchSectionDialog: React.FC<WatchSectionDialogProps> = ({
                   placeholder="you@example.com"
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
+                  // iOS Safari pans the page to a tapped input. The dialog moves itself
+                  // above the keyboard, so take focus first and skip that pan.
+                  onMouseDown={(e) => e.currentTarget.focus({ preventScroll: true })}
                   // iOS zooms the page when a focused input's text is smaller than 16px
                   className="h-11 pl-8 pointer-coarse:text-base sm:h-9"
                   required
