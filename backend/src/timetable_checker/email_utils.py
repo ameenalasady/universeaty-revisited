@@ -36,6 +36,9 @@ SMTP_CONNECT_TIMEOUT_SECONDS = 20
 # Recycle persistent connections before Gmail idles them out (~10 min).
 SMTP_CONNECTION_MAX_AGE_SECONDS = 540
 
+# Plain-text counterpart of TEMPLATE_FILENAME
+NOTIFICATION_TEXT_TEMPLATE = "notification_template.txt"
+
 # Get a logger specific to this module
 log = logging.getLogger(__name__)
 
@@ -167,9 +170,9 @@ def create_notification_email(
     schedule: str | None = None,
     location: str | None = None,
     is_online: bool = False,
-) -> tuple[str, str] | None:
+) -> tuple[str, str, str] | None:
     """
-    Generates the subject and HTML body for the course availability notification email
+    Generates the subject, HTML body and plain-text body for the course availability notification email
     using the Jinja2 templating engine.
 
     Args:
@@ -186,7 +189,7 @@ def create_notification_email(
         is_online: Whether the section is offered online.
 
     Returns:
-        A tuple containing (subject, html_body) if successful, otherwise None.
+        A tuple containing (subject, html_body, text_body) if successful, otherwise None.
     """
     if not jinja_env:  # Check if Jinja2 setup failed earlier
         log.error("Cannot generate email content: Jinja2 environment not initialized.")
@@ -227,16 +230,15 @@ def create_notification_email(
 
         # Render the template with the context data
         html_body = template.render(context)
+        text_body = jinja_env.get_template(NOTIFICATION_TEXT_TEMPLATE).render(context)
 
-        return subject, html_body
+        return subject, html_body, text_body
 
-    except TemplateNotFound:
-        log.error(f"Jinja2 template '{TEMPLATE_FILENAME}' not found in {TEMPLATE_DIR}")
+    except TemplateNotFound as e:
+        log.error(f"Jinja2 template '{e.name}' not found in {TEMPLATE_DIR}")
         return None
     except TemplateSyntaxError as e:
-        log.error(
-            f"Jinja2 template syntax error in '{TEMPLATE_FILENAME}': {e} (Line: {e.lineno})"
-        )
+        log.error(f"Jinja2 template syntax error in '{e.name}': {e} (Line: {e.lineno})")
         return None
     except Exception as e:
         # Catch other potential rendering errors (e.g., UndefinedError)
@@ -244,8 +246,10 @@ def create_notification_email(
         return None
 
 
-def create_auth_email(auth_code: str, magic_link_url: str) -> tuple[str, str] | None:
-    """Generates the subject and HTML body for the auth email."""
+def create_auth_email(
+    auth_code: str, magic_link_url: str
+) -> tuple[str, str, str] | None:
+    """Generates the subject, HTML body and plain-text body for the auth email."""
     if not jinja_env:
         log.error("Cannot generate email content: Jinja2 environment not initialized.")
         return None
@@ -260,9 +264,10 @@ def create_auth_email(auth_code: str, magic_link_url: str) -> tuple[str, str] | 
     try:
         template = jinja_env.get_template("auth_email.html")
         html_body = template.render(context)
-        return subject, html_body
+        text_body = jinja_env.get_template("auth_email.txt").render(context)
+        return subject, html_body, text_body
     except Exception as e:
-        log.exception(f"Error rendering Jinja2 template 'auth_email.html': {e}")
+        log.exception(f"Error rendering auth email templates: {e}")
         return None
 
 
@@ -272,12 +277,12 @@ def send_auth_email(email_address: str, auth_code: str, magic_link_url: str) -> 
     if not email_content:
         return False
 
-    subject, html_body = email_content
-    return send_email(email_address, subject, html_body)
+    subject, html_body, text_body = email_content
+    return send_email(email_address, subject, html_body, text_body)
 
 
 def _prepare_message(
-    email_address: str, subject: str, html_body: str
+    email_address: str, subject: str, html_body: str, text_body: str
 ) -> EmailMessage | None:
     """
     Validates inputs and builds the EmailMessage to send.
@@ -300,9 +305,9 @@ def _prepare_message(
         raise EmailRecipientInvalidError(
             email_address, "Locally identified as invalid format before SMTP."
         )
-    if not html_body:
+    if not html_body or not text_body:
         log.error(
-            f"Cannot send email to {email_address}, HTML body is empty (template rendering failed?)."
+            f"Cannot send email to {email_address}, HTML or text body is empty (template rendering failed?)."
         )
         return None
 
@@ -310,6 +315,9 @@ def _prepare_message(
     em["From"] = f"Universeaty Alerts <{EMAIL_SENDER}>"
     em["To"] = email_address
     em["Subject"] = subject
+    # Set the plain-text part first: this also adds the top-level MIME-Version header,
+    # which add_alternative() alone omits. Both help keep mail out of spam folders.
+    em.set_content(text_body)
     em.add_alternative(html_body, subtype="html")
     return em
 
@@ -441,7 +449,9 @@ def _perform_smtp_send(
         return False
 
 
-def send_email(email_address: str, subject: str, html_body: str) -> bool:
+def send_email(
+    email_address: str, subject: str, html_body: str, text_body: str
+) -> bool:
     """
     Sends a single HTML email using a new, one-shot SMTP connection.
     Intended for low-volume, latency-sensitive sends (e.g. auth emails) where
@@ -453,7 +463,7 @@ def send_email(email_address: str, subject: str, html_body: str) -> bool:
     Returns False for other transient/non-recipient-permanent send failures
     (including when the circuit breaker is open).
     """
-    em = _prepare_message(email_address, subject, html_body)
+    em = _prepare_message(email_address, subject, html_body, text_body)
     if em is None:
         return False
 
@@ -535,7 +545,9 @@ class PersistentSmtpSender:
                 pass
             self._smtp = None
 
-    def send(self, email_address: str, subject: str, html_body: str) -> bool:
+    def send(
+        self, email_address: str, subject: str, html_body: str, text_body: str
+    ) -> bool:
         """
         Sends one email over the reused connection, reconnecting as needed.
         Returns True if successful.
@@ -543,7 +555,7 @@ class PersistentSmtpSender:
         Returns False for other transient/non-recipient-permanent send failures
         (including when the circuit breaker is open).
         """
-        em = _prepare_message(email_address, subject, html_body)
+        em = _prepare_message(email_address, subject, html_body, text_body)
         if em is None:
             return False
 

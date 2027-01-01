@@ -1,0 +1,35 @@
+Hello,
+
+Good news! A seat has opened up in a McMaster University course section you're monitoring with Universeaty.
+
+Course: {{ course_code }}
+Term: {{ term_name }} ({{ term_id }})
+Section: {{ section_display }} (Key: {{ section_key }})
+Open seats: {{ open_seats }} (as of {{ check_time_str }})
+{%- if teacher %}
+Instructor: {{ teacher }}
+{%- endif %}
+{%- if schedule %}
+Schedule: {{ schedule }}
+{%- endif %}
+{%- if location %}
+Location: {{ location }}
+{%- endif %}
+{%- if is_online %}
+Online section
+{%- endif %}
+
+Visit MyTimetable to register:
+{{ SPECIFIC_MYTIMETABLE_URL }}
+
+Seats fill quickly - availability is not guaranteed.
+
+You are receiving this alert because you requested to be notified about open seats for this section. You will not receive more alerts for this specific request (ID: {{ request_id }}).
+
+Need to monitor this section again, or others? Set up a new request at https://universeaty.ca
+
+Support Universeaty: https://ko-fi.com/ameenalasady
+Issues or feedback: https://github.com/ameenalasady/universeaty-revisited/issues
+
+Thank you for using Universeaty!
+The Universeaty Team
