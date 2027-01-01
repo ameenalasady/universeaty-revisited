@@ -5,7 +5,7 @@ import {
   useAddBatchWatchRequest,
   useTerms,
   useTermbundle,
-  useTextOptions,
+  useTextWatchLimit,
 } from "@/hooks/useCourseData";
 import { useCourseSelection } from "@/hooks/useCourseSelection";
 import CourseDetailsSkeleton from "./CourseDetailsSkeleton";
@@ -55,7 +55,7 @@ export const CourseDetailsDisplay: React.FC<CourseDetailsDisplayProps> = ({ onMa
   } = useCourseDetails(selectedTerm, selectedCourse);
   const { data: terms } = useTerms();
   const { data: termbundle } = useTermbundle();
-  const textWatchLimit = useTextOptions().data?.watchLimit ?? 0;
+  const { data: textWatchLimit = 0 } = useTextWatchLimit();
 
   // --- Local UI State ---
   const [watchSection, setWatchSection] = useState<CourseDetailsSection | null>(null);
@@ -148,7 +148,7 @@ export const CourseDetailsDisplay: React.FC<CourseDetailsDisplayProps> = ({ onMa
       }
 
       try {
-        localStorage.setItem("universeaty_userEmail", contacts.email ?? "");
+        localStorage.setItem("universeaty_userEmail", contacts.email);
         if (contacts.phone !== undefined)
           localStorage.setItem("universeaty_userPhone", contacts.phone);
       } catch (e) {

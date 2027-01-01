@@ -152,12 +152,12 @@ export const WatchSectionDialog: React.FC<WatchSectionDialogProps> = ({
   }, [isOpen, offersTexts]);
 
   const contacts: WatchContacts = {
-    email: email.trim() || undefined,
+    email: email.trim(),
     phone: offersTexts ? phone.trim() : undefined,
   };
   const isEmailWrong = !!contacts.email && !isValidEmail(contacts.email);
   const isPhoneWrong = !!contacts.phone && !isValidPhone(contacts.phone);
-  const canSubmit = (!!contacts.email || !!contacts.phone) && !isEmailWrong && !isPhoneWrong;
+  const canSubmit = !!contacts.email && !isEmailWrong && !isPhoneWrong;
 
   // Scrolls the dialog (not the page) so the focused input stays in view.
   const revealInput = useCallback(() => {
@@ -275,8 +275,8 @@ export const WatchSectionDialog: React.FC<WatchSectionDialogProps> = ({
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               reveal={revealInput}
-              error={offersTexts && isEmailWrong && "Enter a full email address."}
-              required={!offersTexts}
+              error={isEmailWrong && "Enter a full email address."}
+              required
               aria-label="Email address for notification"
               disabled={isPending}
             >
@@ -287,14 +287,14 @@ export const WatchSectionDialog: React.FC<WatchSectionDialogProps> = ({
                 id="phone"
                 type="tel"
                 autoComplete="tel"
-                label="Or phone"
+                label="Phone (optional)"
                 icon={Phone}
                 placeholder="905 555 0123"
                 value={phone}
                 onChange={(e) => setPhone(e.target.value)}
                 reveal={revealInput}
                 error={isPhoneWrong && "Enter a Canadian mobile number with its area code."}
-                aria-label="Canadian mobile number for texts, with or without an email address"
+                aria-label="Canadian mobile number for texts (optional)"
                 disabled={isPending}
                 note={`Max ${textWatchLimit} with texts`}
               >
