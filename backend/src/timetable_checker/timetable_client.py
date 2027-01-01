@@ -802,11 +802,12 @@ class McMasterTimetableClient:
                             )
 
                             if email_content:
-                                subject, html_body = email_content
+                                subject, html_body, text_body = email_content
                                 task = {
                                     "email": email,
                                     "subject": subject,
                                     "html_body": html_body,
+                                    "text_body": text_body,
                                     "req_id": req_id,
                                 }
                                 self.notification_queue.put(task)
@@ -1265,7 +1266,7 @@ class McMasterTimetableClient:
         Background thread that pulls email tasks from the queue, sends them over
         a persistent, reused SMTP connection, and updates the database status
         and backoff bookkeeping for that request.
-        Task shape: {'email': str, 'subject': str, 'html_body': str, 'req_id': int}
+        Task shape: {'email': str, 'subject': str, 'html_body': str, 'text_body': str, 'req_id': int}
         """
         sender = email_utils.PersistentSmtpSender()
         try:
@@ -1283,12 +1284,14 @@ class McMasterTimetableClient:
                     email = task.get("email")
                     subject = task.get("subject")
                     html_body = task.get("html_body")
+                    text_body = task.get("text_body")
                     req_id = task.get("req_id")
 
                     if not (
                         email
                         and subject is not None
                         and html_body is not None
+                        and text_body is not None
                         and isinstance(req_id, int)
                     ):
                         log.error(
@@ -1298,7 +1301,7 @@ class McMasterTimetableClient:
 
                     success = False
                     try:
-                        success = sender.send(email, subject, html_body=html_body)
+                        success = sender.send(email, subject, html_body, text_body)
                     except EmailRecipientInvalidError as invalid_err:
                         # Permanent failure for this request; mark as error in DB
                         log.error(
