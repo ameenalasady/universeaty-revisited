@@ -62,8 +62,5 @@
     "**/*.{css,html,json,md}": [
       "prettier --write"
     ]
-  },
-  "overrides": {
-    "brace-expansion": "2.1.2"
   }
 }
