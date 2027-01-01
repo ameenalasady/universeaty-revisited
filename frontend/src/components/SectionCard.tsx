@@ -10,7 +10,8 @@ import SeatStatusBadge from "./SeatStatusBadge";
 interface SectionCardProps {
   section: CourseDetailsSection;
   blockType?: string;
-  onWatchClick: (section: CourseDetailsSection) => void;
+  /** Left out when the sections can't be watched, which hides the watch button. */
+  onWatchClick?: (section: CourseDetailsSection) => void;
   isWatchMutationPending: boolean;
   termId?: string;
   courseCode?: string;
@@ -57,33 +58,35 @@ const SectionCard: React.FC<SectionCardProps> = ({
         <SectionSchedule section={section} />
 
         <div className="flex items-center gap-2">
-          <Button
-            variant={hasOpenSeats ? "ghost" : "outline"}
-            size="default"
-            className={cn(
-              "h-11 flex-1 rounded-lg font-semibold",
-              hasOpenSeats && "text-green-400/80 hover:bg-transparent hover:text-green-400/80"
-            )}
-            onClick={() => onWatchClick(section)}
-            disabled={hasOpenSeats || isWatchMutationPending}
-          >
-            {isWatchMutationPending ? (
-              <>
-                <Eye className="h-4 w-4" />
-                Watching...
-              </>
-            ) : hasOpenSeats ? (
-              <>
-                <CheckCircle2 className="h-4 w-4" />
-                Seats Open
-              </>
-            ) : (
-              <>
-                <Eye className="h-4 w-4" />
-                Watch Section
-              </>
-            )}
-          </Button>
+          {onWatchClick && (
+            <Button
+              variant={hasOpenSeats ? "ghost" : "outline"}
+              size="default"
+              className={cn(
+                "h-11 flex-1 rounded-lg font-semibold",
+                hasOpenSeats && "text-green-400/80 hover:bg-transparent hover:text-green-400/80"
+              )}
+              onClick={() => onWatchClick(section)}
+              disabled={hasOpenSeats || isWatchMutationPending}
+            >
+              {isWatchMutationPending ? (
+                <>
+                  <Eye className="h-4 w-4" />
+                  Watching...
+                </>
+              ) : hasOpenSeats ? (
+                <>
+                  <CheckCircle2 className="h-4 w-4" />
+                  Seats Open
+                </>
+              ) : (
+                <>
+                  <Eye className="h-4 w-4" />
+                  Watch Section
+                </>
+              )}
+            </Button>
+          )}
 
           {hasHistorySupport && (
             <Button

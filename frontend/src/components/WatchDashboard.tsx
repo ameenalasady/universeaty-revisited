@@ -104,7 +104,11 @@ export const WatchDashboard: React.FC = () => {
     });
   }, [watches, searchQuery, statusFilter]);
 
-  const isOldTerm = (term_id: string) => terms && !terms.find((t) => t.id === term_id);
+  const isOldTerm = (term_id: string) => {
+    if (!terms) return false;
+    const term = terms.find((t) => t.id === term_id);
+    return !term || !!term.finished;
+  };
   const activeWatches = filteredWatches.filter(
     (w) => w.status !== "cancelled" && !isOldTerm(w.term_id)
   );
