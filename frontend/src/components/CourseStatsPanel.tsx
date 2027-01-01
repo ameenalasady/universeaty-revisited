@@ -45,6 +45,30 @@ function getDemandLevel(activeRequests: number): {
   };
 }
 
+/** Loading placeholder with the same layout as the panel itself. */
+export const CourseStatsSkeleton: React.FC = () => (
+  <div className="flex flex-col gap-4 rounded-xl border border-border/50 bg-muted/20 p-4 backdrop-blur-sm sm:p-5 lg:flex-row lg:items-center lg:justify-between">
+    <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:gap-6">
+      <div className="flex items-center gap-3">
+        <Skeleton className="size-9 rounded-lg" />
+        <div className="flex flex-col gap-1 sm:flex-row sm:gap-2">
+          <Skeleton className="h-5 w-12" />
+          <Skeleton className="h-5 w-24" />
+        </div>
+      </div>
+      <Skeleton className="h-6.5 w-36 rounded-md" />
+    </div>
+    <div className="flex flex-col gap-2 lg:items-end">
+      <Skeleton className="h-4 w-36" />
+      <div className="flex flex-wrap gap-2">
+        <Skeleton className="h-6.5 w-24 rounded-md" />
+        <Skeleton className="h-6.5 w-24 rounded-md" />
+        <Skeleton className="h-6.5 w-20 rounded-md" />
+      </div>
+    </div>
+  </div>
+);
+
 const CourseStatsPanel: React.FC<CourseStatsPanelProps> = ({ termId, courseCode, hours = 72 }) => {
   const { data: statsData, isLoading } = useCourseStats(termId, courseCode, hours);
 
@@ -53,33 +77,7 @@ const CourseStatsPanel: React.FC<CourseStatsPanelProps> = ({ termId, courseCode,
     return getDemandLevel(statsData.request_stats.active_requests);
   }, [statsData]);
 
-  // Don't render anything if loading and no data
-  if (isLoading) {
-    return (
-      <div className="border border-border/50 bg-muted/20 rounded-xl backdrop-blur-sm p-4 animate-pulse">
-        <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
-          <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:gap-8">
-            <div className="flex items-center gap-3">
-              <Skeleton className="h-9 w-9 rounded-lg" />
-              <div className="flex flex-col gap-1">
-                <Skeleton className="h-5 w-10" />
-                <Skeleton className="h-4 w-24" />
-              </div>
-            </div>
-            <Skeleton className="h-7 w-28 rounded-md" />
-          </div>
-          <div className="flex flex-col gap-2 sm:items-end">
-            <Skeleton className="h-3 w-28" />
-            <div className="flex flex-wrap gap-2 sm:justify-end">
-              <Skeleton className="h-6 w-20 rounded-md" />
-              <Skeleton className="h-6 w-20 rounded-md" />
-              <Skeleton className="h-6 w-20 rounded-md" />
-            </div>
-          </div>
-        </div>
-      </div>
-    );
-  }
+  if (isLoading) return <CourseStatsSkeleton />;
 
   // Don't render if no data at all (no requests, no history)
   if (
@@ -94,9 +92,9 @@ const CourseStatsPanel: React.FC<CourseStatsPanelProps> = ({ termId, courseCode,
 
   return (
     <div className="border border-border/50 bg-muted/20 rounded-xl backdrop-blur-sm animate-in fade-in slide-in-from-top-2 duration-300 p-4 sm:p-5">
-      <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
+      <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
         {/* Main Metrics */}
-        <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:gap-8">
+        <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:gap-6">
           {/* Request Count */}
           <div className="flex items-center gap-3">
             <div className="bg-primary/10 p-2 rounded-lg">
@@ -104,7 +102,9 @@ const CourseStatsPanel: React.FC<CourseStatsPanelProps> = ({ termId, courseCode,
             </div>
             <div className="flex flex-col sm:flex-row sm:items-baseline gap-1 sm:gap-2">
               <span className="text-xl font-bold leading-none">{request_stats.total_requests}</span>
-              <span className="text-sm text-muted-foreground font-medium">Total Watches</span>
+              <span className="text-sm font-medium whitespace-nowrap text-muted-foreground">
+                Total Watches
+              </span>
             </div>
           </div>
 
@@ -112,10 +112,7 @@ const CourseStatsPanel: React.FC<CourseStatsPanelProps> = ({ termId, courseCode,
           <div className="flex items-center gap-2">
             <Badge
               variant="outline"
-              className={cn(
-                "text-xs py-1.5 px-3 font-bold gap-1.5 rounded-md border border-border/50 shadow-sm",
-                demand.color
-              )}
+              className={cn("gap-1.5 border px-2.5 py-1 font-bold shadow-sm", demand.color)}
             >
               {demand.icon}
               {demand.label} Demand
@@ -123,7 +120,7 @@ const CourseStatsPanel: React.FC<CourseStatsPanelProps> = ({ termId, courseCode,
             {request_stats.requests_last_24h > 0 && (
               <Badge
                 variant="secondary"
-                className="text-[10px] font-bold bg-background text-muted-foreground border border-border/40 rounded-md"
+                className="border border-border/40 bg-background px-2.5 py-1 font-bold text-muted-foreground"
               >
                 +{request_stats.requests_last_24h} new
               </Badge>
@@ -133,20 +130,20 @@ const CourseStatsPanel: React.FC<CourseStatsPanelProps> = ({ termId, courseCode,
 
         {/* Most Watched Sections */}
         {hasWatchedSections && (
-          <div className="flex flex-col gap-2 sm:items-end">
+          <div className="flex flex-col gap-2 lg:items-end">
             <div className="flex items-center gap-1.5 text-xs font-bold text-muted-foreground uppercase tracking-widest">
               <TrendingUp className="h-3.5 w-3.5" />
               <span>Trending Sections</span>
             </div>
-            <div className="flex flex-wrap gap-2 sm:justify-end">
+            <div className="flex flex-wrap gap-2 lg:justify-end">
               {request_stats.most_watched_sections.slice(0, 3).map((sec) => (
                 <Badge
                   key={sec.section_key}
                   variant="secondary"
-                  className="text-xs py-1 px-2.5 font-medium bg-background border border-border/40 shadow-sm rounded-md"
+                  className="border border-border/40 bg-background px-2.5 py-1 shadow-sm"
                 >
                   {sec.section_display}
-                  <span className="ml-1.5 text-primary font-bold">{sec.request_count}</span>
+                  <span className="ml-0.5 font-bold text-primary">{sec.request_count}</span>
                 </Badge>
               ))}
             </div>

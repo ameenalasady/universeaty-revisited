@@ -16,7 +16,7 @@ export const Header: React.FC<HeaderProps> = ({ currentView = "home", onViewChan
         <button
           type="button"
           onClick={() => onViewChange && onViewChange("home")}
-          className="group flex items-center gap-3 rounded-lg outline-none transition-opacity hover:opacity-85 focus-visible:ring-2 focus-visible:ring-ring/50"
+          className="group flex min-h-11 items-center gap-3 rounded-lg outline-none transition-opacity hover:opacity-85 focus-visible:ring-2 focus-visible:ring-ring/50"
           aria-label="Go to course search"
         >
           <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-primary ring-1 ring-primary/20 transition-transform duration-200 group-hover:scale-105">
@@ -38,7 +38,7 @@ export const Header: React.FC<HeaderProps> = ({ currentView = "home", onViewChan
             <Button
               variant={currentView === "manage" ? "outline" : "secondary"}
               size="default"
-              className="h-11 w-full gap-2 font-semibold sm:h-10 sm:w-auto"
+              className="h-11 w-full rounded-lg font-semibold sm:h-10 sm:w-auto"
               onClick={() => onViewChange(currentView === "manage" ? "home" : "manage")}
             >
               {currentView === "manage" ? (

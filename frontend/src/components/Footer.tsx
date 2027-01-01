@@ -22,21 +22,21 @@ const links = [
 export const Footer: React.FC = () => {
   return (
     <footer className="mt-auto border-t border-border/40 pt-6 pb-[calc(1.5rem+env(safe-area-inset-bottom))]">
-      <nav className="flex flex-wrap items-center justify-center gap-x-1 gap-y-1.5 sm:gap-x-2">
+      <nav className="grid grid-cols-3 sm:flex sm:items-center sm:justify-center sm:gap-2">
         {links.map(({ href, label, icon: Icon }) => (
           <a
             key={href}
             href={href}
             target="_blank"
             rel="noopener noreferrer"
-            className="flex items-center gap-1.5 rounded-md px-3 py-2 text-xs font-medium text-muted-foreground transition-colors hover:bg-muted/40 hover:text-foreground sm:px-2.5 sm:py-1.5 sm:text-sm"
+            className="flex flex-col items-center gap-1.5 rounded-lg py-2 text-xs font-medium whitespace-nowrap text-muted-foreground transition-colors hover:bg-muted/40 hover:text-foreground sm:h-9 sm:flex-row sm:px-3 sm:py-0 sm:text-sm"
           >
-            <Icon className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
+            <Icon className="size-4" />
             {label}
           </a>
         ))}
       </nav>
-      <p className="mt-3 text-center text-[11px] text-muted-foreground/60">
+      <p className="mt-3 text-center text-[11px] text-balance text-muted-foreground/60">
         Free &amp; open-source course seat monitoring for McMaster University
       </p>
     </footer>

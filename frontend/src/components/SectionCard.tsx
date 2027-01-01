@@ -1,11 +1,10 @@
 import React from "react";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Eye, BarChart3, Monitor, Moon, MapPin, CheckCircle2 } from "lucide-react";
+import { Eye, BarChart3, MapPin, CheckCircle2 } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { formatTimeblocks, isOnline, isEvening } from "@/lib/format";
 import { CourseDetailsSection } from "@/services/api";
 import SectionHistoryChart from "./SectionHistoryChart";
+import SectionSchedule from "./SectionSchedule";
 import SeatStatusBadge from "./SeatStatusBadge";
 
 interface SectionCardProps {
@@ -30,9 +29,6 @@ const SectionCard: React.FC<SectionCardProps> = ({
   const [isHistoryExpanded, setIsHistoryExpanded] = React.useState(false);
   const hasOpenSeats = section.open_seats > 0;
   const hasHistorySupport = !!(termId && courseCode);
-  const schedule = formatTimeblocks(section.timeblocks);
-  const online = isOnline(section.attrs);
-  const evening = isEvening(section.attrs);
   const hasWaitlist = (section.waitlist_count ?? 0) > 0;
 
   return (
@@ -40,10 +36,10 @@ const SectionCard: React.FC<SectionCardProps> = ({
       <div className="flex flex-col gap-3 p-4">
         <div className="flex items-start justify-between gap-3">
           <div className="flex min-w-0 flex-col">
-            <span className="text-lg font-bold tracking-tight">{section.section}</span>
+            <span className="text-lg leading-7 font-bold tracking-tight">{section.section}</span>
             {section.location && (
-              <span className="mt-0.5 flex items-center gap-1 text-xs text-muted-foreground">
-                <MapPin className="h-3 w-3 shrink-0" /> {section.location}
+              <span className="flex items-start gap-1 text-xs leading-5 text-muted-foreground">
+                <MapPin className="mt-1 size-3 shrink-0" /> {section.location}
               </span>
             )}
           </div>
@@ -58,37 +54,14 @@ const SectionCard: React.FC<SectionCardProps> = ({
           </div>
         </div>
 
-        {/* Schedule + badges */}
-        {(schedule || online || evening) && (
-          <div className="flex flex-wrap items-center gap-1.5">
-            {schedule && (
-              <span className="text-xs leading-relaxed text-muted-foreground">{schedule}</span>
-            )}
-            {online && (
-              <Badge
-                variant="outline"
-                className="h-4 border-blue-500/20 bg-blue-500/10 px-1.5 py-0 text-[10px] text-blue-400"
-              >
-                <Monitor className="mr-0.5 h-2.5 w-2.5" /> Online
-              </Badge>
-            )}
-            {evening && (
-              <Badge
-                variant="outline"
-                className="h-4 border-purple-500/20 bg-purple-500/10 px-1.5 py-0 text-[10px] text-purple-400"
-              >
-                <Moon className="mr-0.5 h-2.5 w-2.5" /> Evening
-              </Badge>
-            )}
-          </div>
-        )}
+        <SectionSchedule section={section} />
 
         <div className="flex items-center gap-2">
           <Button
             variant={hasOpenSeats ? "ghost" : "outline"}
             size="default"
             className={cn(
-              "h-11 flex-1 gap-2 rounded-lg font-semibold",
+              "h-11 flex-1 rounded-lg font-semibold",
               hasOpenSeats && "text-green-400/80 hover:bg-transparent hover:text-green-400/80"
             )}
             onClick={() => onWatchClick(section)}
@@ -117,13 +90,13 @@ const SectionCard: React.FC<SectionCardProps> = ({
               variant="secondary"
               size="icon"
               className={cn(
-                "h-11 w-11 shrink-0 rounded-lg transition-colors",
+                "size-11 rounded-lg",
                 isHistoryExpanded && "bg-primary/20 text-primary border-primary/30"
               )}
               onClick={() => setIsHistoryExpanded((v) => !v)}
               aria-label="Toggle seat history"
             >
-              <BarChart3 className="h-5 w-5" />
+              <BarChart3 />
             </Button>
           )}
         </div>

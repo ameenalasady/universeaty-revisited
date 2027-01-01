@@ -1,6 +1,7 @@
 import React from "react";
 import { Card, CardContent, CardFooter, CardHeader } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
+import { CourseStatsSkeleton } from "./CourseStatsPanel";
 import {
   Table,
   TableBody,
@@ -11,65 +12,52 @@ import {
 } from "@/components/ui/table";
 
 const CourseDetailsSkeleton: React.FC = () => (
-  <Card className="border-border/50 bg-card/40 backdrop-blur-sm overflow-hidden flex flex-col gap-0 py-0 shadow-sm">
-    <CardHeader className="px-4 sm:px-6 pt-6 pb-5 border-b border-border/40">
-      <div className="flex items-center gap-3 mb-2">
-        <Skeleton className="h-8 w-2/5 rounded" />
-        <Skeleton className="h-6 w-24 rounded-md" />
+  <Card className="gap-0 overflow-hidden border-border/50 bg-card/40 py-0 shadow-sm backdrop-blur-sm sm:gap-0 sm:py-0">
+    <CardHeader className="gap-3 border-b border-border/40 pt-5 sm:pt-6">
+      <Skeleton className="h-6 w-4/5 sm:h-7.5 sm:w-1/2" />
+      <div className="flex items-center gap-3">
+        <Skeleton className="h-6.5 w-24 rounded-md" />
+        <Skeleton className="h-4 w-32" />
       </div>
-      <Skeleton className="h-4 w-1/3 mb-1 rounded" />
-      <Skeleton className="h-4 w-4/5 rounded" />
-      <div className="flex flex-wrap gap-2 mt-3">
-        <Skeleton className="h-6 w-24 rounded-md" />
-        <Skeleton className="h-6 w-36 rounded-md" />
+      {/* The description is collapsed behind a toggle on mobile */}
+      <Skeleton className="my-1 h-5 w-36 sm:hidden" />
+      <div className="hidden max-w-3xl flex-col gap-1.5 py-0.5 sm:flex">
+        <Skeleton className="h-4 w-full" />
+        <Skeleton className="h-4 w-full" />
+        <Skeleton className="h-4 w-3/5" />
+      </div>
+      <div className="flex flex-wrap gap-2">
+        <Skeleton className="h-6.5 w-24 rounded-md" />
+        <Skeleton className="h-6.5 w-36 rounded-md" />
       </div>
     </CardHeader>
-    <CardContent className="space-y-6 px-4 sm:px-6 py-6">
-      {/* Stats Panel */}
-      <div className="border border-border/50 bg-muted/20 rounded-xl backdrop-blur-sm p-4">
-        <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
-          <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:gap-8">
-            <div className="flex items-center gap-3">
-              <Skeleton className="h-9 w-9 rounded-lg" />
-              <div className="flex flex-col gap-1">
-                <Skeleton className="h-5 w-10" />
-                <Skeleton className="h-4 w-24" />
-              </div>
-            </div>
-            <Skeleton className="h-7 w-28 rounded-md" />
-          </div>
-          <div className="flex flex-col gap-2 sm:items-end">
-            <Skeleton className="h-3 w-28" />
-            <div className="flex flex-wrap gap-2 sm:justify-end">
-              <Skeleton className="h-6 w-20 rounded-md" />
-              <Skeleton className="h-6 w-20 rounded-md" />
-              <Skeleton className="h-6 w-20 rounded-md" />
-            </div>
-          </div>
-        </div>
-      </div>
+    <CardContent className="space-y-5 py-5 sm:space-y-6 sm:py-6">
+      <CourseStatsSkeleton />
 
       {/* Batch Watch Block */}
-      <div className="bg-muted/20 border border-border/50 p-4 sm:p-5 rounded-xl flex flex-col sm:flex-row items-center justify-between gap-4">
-        <div className="text-center sm:text-left flex flex-col gap-1">
-          <Skeleton className="h-6 w-40" />
-          <Skeleton className="h-4 w-56" />
+      <div className="flex flex-col justify-between gap-4 rounded-xl border border-border/50 bg-muted/20 p-4 sm:flex-row sm:items-center sm:p-5">
+        <div className="flex flex-col gap-1">
+          <Skeleton className="h-5 w-40" />
+          <Skeleton className="h-5 w-64 max-w-full" />
         </div>
-        <Skeleton className="h-11 w-40 rounded-lg" />
+        <Skeleton className="h-11 w-full rounded-lg sm:h-10 sm:w-36" />
       </div>
 
       {/* History Range Selector */}
-      <div className="flex items-center justify-between gap-3 border-t border-border/40 pt-5">
+      <div className="flex items-center justify-between gap-3 border-t border-border/40 pt-5 sm:pt-6">
         <Skeleton className="h-4 w-32" />
-        <Skeleton className="h-9 w-[130px] rounded-lg" />
+        <Skeleton className="h-11 w-[140px] rounded-lg sm:h-9" />
       </div>
 
       {/* Section Blocks — single shared table layout to match real UI */}
-      <div className="space-y-10">
+      <div className="space-y-6 sm:space-y-8">
         {[1, 2].map((blockIndex) => (
-          <div key={`skeleton-block-${blockIndex}`} className="space-y-3">
+          <div
+            key={`skeleton-block-${blockIndex}`}
+            className="flex flex-col gap-3 border-border/40 not-first:border-t not-first:pt-6 sm:gap-4 sm:not-first:pt-8"
+          >
             <div className="flex items-center gap-2.5">
-              <Skeleton className="h-5 w-24" />
+              <Skeleton className="h-6 w-28 sm:h-7" />
               <Skeleton className="h-5 w-8 rounded-md" />
             </div>
 
@@ -78,13 +66,13 @@ const CourseDetailsSkeleton: React.FC = () => (
               <Table>
                 <TableHeader>
                   <TableRow className="border-border/50 bg-muted/30 hover:bg-muted/30">
-                    <TableHead className="h-10 w-[45%] pl-4">
+                    <TableHead className="h-10 w-[45%] pl-5">
                       <Skeleton className="h-3.5 w-16 rounded" />
                     </TableHead>
                     <TableHead className="h-10 w-[30%]">
                       <Skeleton className="h-3.5 w-24 mx-auto rounded" />
                     </TableHead>
-                    <TableHead className="h-10 w-[25%] pr-4">
+                    <TableHead className="h-10 w-[25%] pr-5">
                       <Skeleton className="h-3.5 w-12 ml-auto rounded" />
                     </TableHead>
                   </TableRow>
@@ -95,19 +83,19 @@ const CourseDetailsSkeleton: React.FC = () => (
                       key={`skeleton-row-${blockIndex}-${rowIndex}`}
                       className="border-border/40"
                     >
-                      <TableCell className="py-3.5 pl-4 font-medium">
+                      <TableCell className="py-3.5 pl-5 font-medium">
                         <div className="flex flex-col gap-1.5">
-                          <Skeleton className="h-4 w-8 rounded" />
-                          <Skeleton className="h-3 w-32 rounded" />
+                          <Skeleton className="h-4.5 w-8 rounded" />
+                          <Skeleton className="h-4.5 w-40 rounded" />
                         </div>
                       </TableCell>
                       <TableCell className="py-3.5 text-center">
-                        <Skeleton className="h-6 w-24 mx-auto rounded-md" />
+                        <Skeleton className="mx-auto h-6.5 w-24 rounded-md" />
                       </TableCell>
-                      <TableCell className="py-3.5 pr-4 text-right">
-                        <div className="flex items-center justify-end gap-1">
-                          <Skeleton className="h-8 w-8 rounded-lg" />
-                          <Skeleton className="h-8 w-8 rounded-lg" />
+                      <TableCell className="py-3.5 pr-5 text-right">
+                        <div className="flex items-center justify-end gap-1.5">
+                          <Skeleton className="size-9 rounded-lg" />
+                          <Skeleton className="size-9 rounded-lg" />
                         </div>
                       </TableCell>
                     </TableRow>
@@ -127,36 +115,29 @@ const CourseDetailsSkeleton: React.FC = () => (
                     <div className="flex items-start justify-between">
                       <div className="flex flex-col gap-1">
                         <Skeleton className="h-6 w-12" />
-                        <Skeleton className="h-3 w-24" />
+                        <Skeleton className="h-4.5 w-24" />
                       </div>
-                      <div className="flex flex-col items-end gap-1">
-                        <Skeleton className="h-6 w-20 rounded-md" />
-                        <Skeleton className="h-3 w-16" />
-                      </div>
+                      <Skeleton className="h-6.5 w-24 rounded-md" />
                     </div>
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <Skeleton className="h-4 w-32" />
-                      <Skeleton className="h-4 w-14 rounded-md" />
-                    </div>
+                    <Skeleton className="h-5 w-3/5" />
                     <div className="flex items-center gap-2">
                       <Skeleton className="h-11 flex-1 rounded-lg" />
-                      <Skeleton className="h-11 w-11 rounded-lg" />
+                      <Skeleton className="size-11 rounded-lg" />
                     </div>
                   </div>
                 ))}
               </div>
             </div>
-
-            {blockIndex < 2 && <div className="border-b border-border/40 pt-7" />}
           </div>
         ))}
       </div>
     </CardContent>
-    <CardFooter className="text-xs sm:text-sm text-muted-foreground border-t border-border/40 bg-muted/20 px-4 py-4 sm:px-6 m-0 w-full">
-      <div className="flex gap-3">
-        <Skeleton className="h-4 w-4 shrink-0 rounded" />
-        <div className="flex-1">
+    <CardFooter className="border-t border-border/40 bg-muted/20 py-4">
+      <div className="flex w-full gap-3">
+        <Skeleton className="mt-0.5 size-4 shrink-0 rounded" />
+        <div className="flex flex-1 flex-col gap-1.5 py-0.5">
           <Skeleton className="h-4 w-full" />
+          <Skeleton className="h-4 w-3/5" />
         </div>
       </div>
     </CardFooter>

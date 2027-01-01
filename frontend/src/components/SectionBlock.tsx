@@ -22,7 +22,6 @@ interface SectionBlockProps {
   sections: CourseDetailsSection[];
   onWatchClick: (section: CourseDetailsSection) => void;
   isWatchMutationPending: boolean;
-  isLastBlock?: boolean;
   termId?: string;
   courseCode?: string;
   hours?: number;
@@ -33,7 +32,6 @@ const SectionBlock: React.FC<SectionBlockProps> = ({
   sections,
   onWatchClick,
   isWatchMutationPending,
-  isLastBlock,
   termId,
   courseCode,
   hours,
@@ -61,18 +59,18 @@ const SectionBlock: React.FC<SectionBlockProps> = ({
     <Button
       variant="ghost"
       size="sm"
-      className="h-10 gap-1.5 px-4 text-xs font-medium text-muted-foreground hover:text-foreground sm:h-8 sm:px-3"
+      className="h-11 rounded-lg text-xs text-muted-foreground hover:text-foreground sm:h-9"
       onClick={() => setShowAll((v) => !v)}
       aria-expanded={showAll}
     >
       {showAll ? (
         <>
-          <ChevronUp className="h-3.5 w-3.5" />
+          <ChevronUp />
           Show fewer sections
         </>
       ) : (
         <>
-          <ChevronDown className="h-3.5 w-3.5" />
+          <ChevronDown />
           Show {hiddenCount} more {hiddenCount === 1 ? "section" : "sections"}
         </>
       )}
@@ -80,7 +78,7 @@ const SectionBlock: React.FC<SectionBlockProps> = ({
   );
 
   return (
-    <section className="space-y-3">
+    <section className="flex flex-col gap-3 border-border/40 not-first:border-t not-first:pt-6 sm:gap-4 sm:not-first:pt-8">
       <div className="flex items-center gap-2.5">
         <h3 className="text-base font-semibold tracking-tight text-foreground sm:text-lg">
           {blockType} Sections
@@ -95,13 +93,13 @@ const SectionBlock: React.FC<SectionBlockProps> = ({
         <Table>
           <TableHeader>
             <TableRow className="border-border/50 bg-muted/30 hover:bg-muted/30">
-              <TableHead className="h-10 w-[45%] pl-4 text-xs font-semibold tracking-wider text-muted-foreground uppercase">
+              <TableHead className="h-10 w-[45%] pl-5 text-xs font-semibold tracking-wider text-muted-foreground uppercase">
                 Section
               </TableHead>
               <TableHead className="h-10 w-[30%] text-center text-xs font-semibold tracking-wider text-muted-foreground uppercase">
                 Availability
               </TableHead>
-              <TableHead className="h-10 w-[25%] pr-4 text-right text-xs font-semibold tracking-wider text-muted-foreground uppercase">
+              <TableHead className="h-10 w-[25%] pr-5 text-right text-xs font-semibold tracking-wider text-muted-foreground uppercase">
                 Actions
               </TableHead>
             </TableRow>
@@ -175,12 +173,10 @@ const SectionBlock: React.FC<SectionBlockProps> = ({
                 hours={hours}
               />
             ))}
-            {isCollapsible && <div className="flex justify-center pt-1">{toggleButton}</div>}
+            {isCollapsible && <div className="flex justify-center">{toggleButton}</div>}
           </div>
         )}
       </div>
-
-      {!isLastBlock && <div className="border-b border-border/40 pt-7" />}
     </section>
   );
 };

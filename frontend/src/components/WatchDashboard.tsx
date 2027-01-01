@@ -115,7 +115,7 @@ export const WatchDashboard: React.FC = () => {
 
   if (isLoading) {
     return (
-      <div className="flex justify-center p-8">
+      <div className="flex justify-center py-12">
         <Loader2 className="animate-spin text-muted-foreground" />
       </div>
     );
@@ -123,7 +123,7 @@ export const WatchDashboard: React.FC = () => {
 
   if (isError) {
     return (
-      <div className="text-destructive p-4 text-center">
+      <div className="py-12 text-center text-sm text-balance text-destructive">
         Failed to load watches. Please try logging in again.
       </div>
     );
@@ -139,31 +139,31 @@ export const WatchDashboard: React.FC = () => {
         className="group relative rounded-xl border border-border/50 bg-muted/10 p-4 backdrop-blur-sm transition-colors hover:border-border hover:bg-muted/20 sm:p-5"
       >
         <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-          <div className="min-w-0 space-y-2">
+          <div className="min-w-0 space-y-1.5">
             <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-1">
               <span className="text-lg font-bold tracking-tight">{w.course_code}</span>
-              <span className="font-medium text-muted-foreground">{w.section_display}</span>
+              <span className="text-sm font-medium text-muted-foreground">{w.section_display}</span>
             </div>
             <div className="flex flex-wrap items-center gap-2 text-xs">
-              <span className="rounded-md border border-border/40 bg-muted/40 px-2 py-0.5 text-[10px] font-bold tracking-wider text-muted-foreground uppercase">
+              <span className="rounded-md border border-border/40 bg-muted/40 px-2 py-0.5 text-[11px] font-semibold tracking-wide text-muted-foreground uppercase">
                 {new Date(w.created_at + "Z").toLocaleDateString(undefined, {
                   month: "short",
                   day: "numeric",
                   year: "numeric",
                 })}
               </span>
-              <span className="rounded-md border border-primary/20 bg-primary/10 px-2 py-0.5 text-[10px] font-bold tracking-wider text-primary uppercase">
+              <span className="rounded-md border border-primary/20 bg-primary/10 px-2 py-0.5 text-[11px] font-semibold tracking-wide text-primary uppercase">
                 {termName}
               </span>
             </div>
           </div>
 
-          <div className="flex items-center justify-between gap-2 border-t border-border/40 pt-3 sm:justify-end sm:gap-2 sm:border-none sm:pt-0">
+          <div className="-mb-2 flex items-center justify-between gap-2 border-t border-border/40 pt-2 sm:mb-0 sm:shrink-0 sm:border-none sm:pt-0">
             <div className="flex gap-2">
               {w.status === "pending" && (
                 <Badge
                   variant="secondary"
-                  className="rounded-md border border-yellow-500/20 bg-yellow-500/10 px-2.5 py-1 text-xs font-semibold text-yellow-500"
+                  className="border-yellow-500/20 bg-yellow-500/10 px-2.5 py-1 font-semibold text-yellow-500"
                 >
                   Pending
                 </Badge>
@@ -171,7 +171,7 @@ export const WatchDashboard: React.FC = () => {
               {w.status === "notified" && (
                 <Badge
                   variant="outline"
-                  className="rounded-md border border-green-500/25 bg-green-500/10 px-2.5 py-1 text-xs font-semibold text-green-400 hover:bg-green-500/10"
+                  className="border-green-500/25 bg-green-500/10 px-2.5 py-1 font-semibold text-green-400 hover:bg-green-500/10"
                 >
                   Notified
                 </Badge>
@@ -179,7 +179,7 @@ export const WatchDashboard: React.FC = () => {
               {w.status === "error" && (
                 <Badge
                   variant="outline"
-                  className="rounded-md border border-red-500/25 bg-red-500/10 px-2.5 py-1 text-xs font-semibold text-red-400 hover:bg-red-500/10"
+                  className="border-red-500/25 bg-red-500/10 px-2.5 py-1 font-semibold text-red-400 hover:bg-red-500/10"
                 >
                   Error
                 </Badge>
@@ -187,55 +187,58 @@ export const WatchDashboard: React.FC = () => {
               {w.status === "cancelled" && (
                 <Badge
                   variant="outline"
-                  className="rounded-md border-dashed px-2.5 py-1 text-xs font-semibold text-muted-foreground"
+                  className="border-dashed px-2.5 py-1 font-semibold text-muted-foreground"
                 >
                   Cancelled
                 </Badge>
               )}
             </div>
 
-            {w.status !== "pending" && !isOldTerm(w.term_id) && (
-              <Button
-                variant="ghost"
-                size="icon"
-                className="h-10 w-10 rounded-lg text-muted-foreground transition-colors hover:bg-primary/10 hover:text-primary sm:h-9 sm:w-9"
-                onClick={() =>
-                  watchAgainMutation.mutate({
-                    email: authData?.email || "",
-                    term_id: w.term_id,
-                    course_code: w.course_code,
-                    section_key: w.section_key,
-                  })
-                }
-                disabled={watchAgainMutation.isPending || !authData?.email}
-                title="Watch Again"
-              >
-                {watchAgainMutation.isPending &&
-                watchAgainMutation.variables?.section_key === w.section_key &&
-                watchAgainMutation.variables?.course_code === w.course_code ? (
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                ) : (
-                  <RefreshCw className="h-4 w-4" />
-                )}
-              </Button>
-            )}
+            {/* Fixed width on desktop so the status badges line up between rows */}
+            <div className="-mr-3 flex justify-end sm:mr-0 sm:w-19 sm:gap-1">
+              {w.status !== "pending" && !isOldTerm(w.term_id) && (
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  className="size-11 rounded-lg text-muted-foreground hover:bg-primary/10 hover:text-primary sm:size-9"
+                  onClick={() =>
+                    watchAgainMutation.mutate({
+                      email: authData?.email || "",
+                      term_id: w.term_id,
+                      course_code: w.course_code,
+                      section_key: w.section_key,
+                    })
+                  }
+                  disabled={watchAgainMutation.isPending || !authData?.email}
+                  title="Watch Again"
+                >
+                  {watchAgainMutation.isPending &&
+                  watchAgainMutation.variables?.section_key === w.section_key &&
+                  watchAgainMutation.variables?.course_code === w.course_code ? (
+                    <Loader2 className="animate-spin" />
+                  ) : (
+                    <RefreshCw />
+                  )}
+                </Button>
+              )}
 
-            {w.status !== "cancelled" && (
-              <Button
-                variant="ghost"
-                size="icon"
-                className="h-10 w-10 rounded-lg text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive sm:h-9 sm:w-9"
-                onClick={() => cancelMutation.mutate(w.id)}
-                disabled={cancelMutation.isPending}
-                title="Cancel Watch"
-              >
-                {cancelMutation.isPending && cancelMutation.variables === w.id ? (
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                ) : (
-                  <Trash2 className="h-4 w-4" />
-                )}
-              </Button>
-            )}
+              {w.status !== "cancelled" && (
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  className="size-11 rounded-lg text-muted-foreground hover:bg-destructive/10 hover:text-destructive sm:size-9"
+                  onClick={() => cancelMutation.mutate(w.id)}
+                  disabled={cancelMutation.isPending}
+                  title="Cancel Watch"
+                >
+                  {cancelMutation.isPending && cancelMutation.variables === w.id ? (
+                    <Loader2 className="animate-spin" />
+                  ) : (
+                    <Trash2 />
+                  )}
+                </Button>
+              )}
+            </div>
           </div>
         </div>
       </div>
@@ -243,26 +246,26 @@ export const WatchDashboard: React.FC = () => {
   };
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5 sm:space-y-6">
       {showBanner && watches && watches.length > 0 && (
         <DonationBanner onDismiss={handleDismissBanner} />
       )}
 
       <div className="flex flex-col gap-3 sm:flex-row">
         <div className="relative flex-1">
-          <Search className="absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+          <Search className="absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
           <Input
             placeholder="Search course or section..."
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            className="h-11 rounded-lg pl-10"
+            className="h-11 rounded-lg pl-9"
           />
         </div>
         <div className="w-full sm:w-[200px]">
           <Select value={statusFilter} onValueChange={setStatusFilter}>
-            <SelectTrigger className="!h-11 w-full rounded-lg px-3.5">
+            <SelectTrigger className="!h-11 w-full rounded-lg">
               <div className="flex items-center gap-2">
-                <Filter className="h-4 w-4 text-muted-foreground" />
+                <Filter className="size-4 text-muted-foreground" />
                 <SelectValue placeholder="Filter by status" />
               </div>
             </SelectTrigger>
@@ -278,11 +281,11 @@ export const WatchDashboard: React.FC = () => {
       </div>
 
       {filteredWatches.length === 0 && !isLoading && !isError ? (
-        <div className="rounded-xl border border-dashed border-border/60 bg-card/20 p-10 text-center">
-          <div className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-xl bg-muted/30 ring-1 ring-border/50">
-            <Search className="h-6 w-6 text-muted-foreground" />
+        <div className="rounded-xl border border-dashed border-border/60 bg-card/20 px-6 py-12 text-center">
+          <div className="mx-auto mb-4 flex size-12 items-center justify-center rounded-xl bg-muted/30 ring-1 ring-border/50">
+            <Search className="size-6 text-muted-foreground" />
           </div>
-          <p className="font-medium text-muted-foreground">
+          <p className="text-sm font-medium text-balance text-muted-foreground">
             {watches?.length === 0
               ? "You don't have any watches yet."
               : "No watches match your search filters."}
@@ -290,7 +293,7 @@ export const WatchDashboard: React.FC = () => {
           {watches && watches.length > 0 && (
             <Button
               variant="link"
-              className="mt-1"
+              className="mt-1 h-11 sm:h-9"
               onClick={() => {
                 setSearchQuery("");
                 setStatusFilter("all");
@@ -301,10 +304,10 @@ export const WatchDashboard: React.FC = () => {
           )}
         </div>
       ) : (
-        <div className="space-y-8">
+        <div className="space-y-6 sm:space-y-8">
           {activeWatches.length > 0 && (
-            <section>
-              <h3 className="mb-4 flex items-center gap-2.5 text-base font-semibold tracking-tight">
+            <section className="flex flex-col gap-3 sm:gap-4">
+              <h3 className="flex items-center gap-2.5 text-base font-semibold tracking-tight sm:text-lg">
                 Active Watches
                 <span className="rounded-md bg-muted/40 px-2 py-0.5 text-xs font-medium text-muted-foreground">
                   {activeWatches.length}
@@ -314,8 +317,8 @@ export const WatchDashboard: React.FC = () => {
             </section>
           )}
           {cancelledWatches.length > 0 && (
-            <section>
-              <h3 className="mb-4 flex items-center gap-2.5 text-base font-semibold tracking-tight text-muted-foreground">
+            <section className="flex flex-col gap-3 sm:gap-4">
+              <h3 className="flex items-center gap-2.5 text-base font-semibold tracking-tight text-muted-foreground sm:text-lg">
                 Cancelled
                 <span className="rounded-md bg-muted/40 px-2 py-0.5 text-xs font-medium">
                   {cancelledWatches.length}
@@ -325,9 +328,9 @@ export const WatchDashboard: React.FC = () => {
             </section>
           )}
           {oldTermWatches.length > 0 && (
-            <section>
-              <h3 className="mb-4 flex items-center gap-2 text-base font-semibold tracking-tight text-muted-foreground">
-                <History className="h-4 w-4" /> Past Terms
+            <section className="flex flex-col gap-3 sm:gap-4">
+              <h3 className="flex items-center gap-2 text-base font-semibold tracking-tight text-muted-foreground sm:text-lg">
+                <History className="size-4" /> Past Terms
               </h3>
               <div className="space-y-3 opacity-60">{oldTermWatches.map(renderWatch)}</div>
             </section>

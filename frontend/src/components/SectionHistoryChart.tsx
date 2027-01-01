@@ -175,6 +175,20 @@ const SectionHistoryChart: React.FC<SectionHistoryChartProps> = ({
     return points;
   }, [data, currentOpenSeats, currentTotalSeats]);
 
+  // One tick per calendar day (at local midnight), so a date label never repeats.
+  const dayTicks = useMemo<number[] | undefined>(() => {
+    if (hours <= 48 || chartData.length === 0) return undefined;
+    const end = chartData[chartData.length - 1].timestamp;
+    const day = new Date(chartData[0].timestamp);
+    day.setHours(24, 0, 0, 0);
+    const ticks: number[] = [];
+    while (day.getTime() <= end) {
+      ticks.push(day.getTime());
+      day.setDate(day.getDate() + 1);
+    }
+    return ticks.length > 0 ? ticks : undefined;
+  }, [chartData, hours]);
+
   const maxSeats = useMemo(() => {
     if (chartData.length === 0) return 5;
     const maxOpen = Math.max(...chartData.map((d) => d.openSeats ?? 0));
@@ -193,7 +207,7 @@ const SectionHistoryChart: React.FC<SectionHistoryChartProps> = ({
 
   if (isLoading) {
     return (
-      <div className="p-4 space-y-3">
+      <div className="space-y-3 p-4 sm:px-5">
         <Skeleton className="h-4 w-32" />
         <Skeleton className="h-[120px] w-full" />
       </div>
@@ -202,7 +216,7 @@ const SectionHistoryChart: React.FC<SectionHistoryChartProps> = ({
 
   if (isError) {
     return (
-      <div className="p-4 text-sm text-muted-foreground">
+      <div className="p-4 text-sm text-muted-foreground sm:px-5">
         Could not load seat history for {sectionName}.
       </div>
     );
@@ -212,13 +226,13 @@ const SectionHistoryChart: React.FC<SectionHistoryChartProps> = ({
   const hasHistory = chartData.length > 0;
 
   return (
-    <div className="p-4 space-y-3 animate-in fade-in slide-in-from-top-2 duration-300">
+    <div className="space-y-3 p-4 animate-in fade-in slide-in-from-top-2 duration-300 sm:px-5">
       {/* Stats row */}
       {stats && (
-        <div className="flex flex-wrap justify-center items-center gap-4 text-xs">
+        <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-2 text-xs">
           {stats.times_opened > 0 && (
             <div className="flex items-center gap-1.5 text-muted-foreground">
-              <TrendingUp className="h-3.5 w-3.5" />
+              <TrendingUp className="size-3.5" />
               <span>
                 Opened <span className="font-semibold text-foreground">{stats.times_opened}</span>{" "}
                 time{stats.times_opened !== 1 ? "s" : ""}
@@ -227,7 +241,7 @@ const SectionHistoryChart: React.FC<SectionHistoryChartProps> = ({
           )}
           {stats.max_open_seats > 0 && (
             <div className="flex items-center gap-1.5 text-muted-foreground">
-              <ArrowUp className="h-3.5 w-3.5" />
+              <ArrowUp className="size-3.5" />
               <span>
                 Peak: <span className="font-semibold text-foreground">{stats.max_open_seats}</span>{" "}
                 seat{stats.max_open_seats !== 1 ? "s" : ""}
@@ -236,7 +250,7 @@ const SectionHistoryChart: React.FC<SectionHistoryChartProps> = ({
           )}
           {stats.last_opened_at && (
             <div className="flex items-center gap-1.5 text-muted-foreground">
-              <Clock className="h-3.5 w-3.5" />
+              <Clock className="size-3.5" />
               <span>
                 Last opened:{" "}
                 <span className="font-semibold text-foreground">
@@ -267,7 +281,7 @@ const SectionHistoryChart: React.FC<SectionHistoryChartProps> = ({
             stats.total_snapshots > 0 && (
               <Badge
                 variant="outline"
-                className="text-[10px] sm:text-xs bg-muted/10 text-muted-foreground border-muted/20 rounded-md"
+                className="text-xs bg-muted/10 text-muted-foreground border-muted/20 rounded-md"
               >
                 No re-openings recorded
               </Badge>
@@ -301,7 +315,9 @@ const SectionHistoryChart: React.FC<SectionHistoryChartProps> = ({
                 axisLine={false}
                 tickFormatter={(ms: number) => formatXAxisTick(ms, hours)}
                 minTickGap={48}
+                ticks={dayTicks}
                 tickCount={5}
+                height={20}
               />
               <YAxis
                 domain={[0, maxSeats]}
@@ -310,6 +326,7 @@ const SectionHistoryChart: React.FC<SectionHistoryChartProps> = ({
                 axisLine={false}
                 allowDecimals={false}
                 width={24}
+                interval={0}
                 tickCount={Math.min(maxSeats + 1, 5)}
               />
               <RechartsTooltip
@@ -330,7 +347,7 @@ const SectionHistoryChart: React.FC<SectionHistoryChartProps> = ({
           </ResponsiveContainer>
         </div>
       ) : (
-        <div className="h-[80px] flex items-center justify-center text-xs text-muted-foreground border border-dashed border-muted/30 rounded-md">
+        <div className="flex min-h-20 items-center justify-center rounded-lg border border-dashed border-border/60 px-4 py-3 text-center text-xs leading-relaxed text-balance whitespace-normal text-muted-foreground">
           No seat history data available yet. History is recorded when this section has active watch
           requests.
         </div>

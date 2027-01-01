@@ -146,34 +146,31 @@ export const ManageWatches: React.FC = () => {
 
   if (checkingAuth) {
     return (
-      <div className="flex justify-center p-12">
-        <Loader2 className="animate-spin h-8 w-8 text-muted-foreground" />
+      <div className="flex justify-center py-12">
+        <Loader2 className="size-6 animate-spin text-muted-foreground" />
       </div>
     );
   }
 
   if (step === "authenticated") {
     return (
-      <Card className="border-border/50 bg-card/40 py-0 shadow-sm backdrop-blur-sm overflow-hidden">
-        <CardHeader className="flex flex-col gap-4 border-b border-border/40 px-4 py-5 sm:flex-row sm:items-center sm:justify-between sm:px-6">
+      <Card className="gap-0 overflow-hidden border-border/50 bg-card/40 py-0 shadow-sm backdrop-blur-sm sm:gap-0 sm:py-0">
+        <CardHeader className="flex flex-col gap-4 border-b border-border/40 pt-5 sm:flex-row sm:items-center sm:justify-between sm:pt-6">
           <div className="space-y-1">
-            <CardTitle className="text-xl font-bold tracking-tight sm:text-2xl">
+            <CardTitle className="text-xl leading-tight font-bold tracking-tight sm:text-2xl">
               Manage Your Watches
             </CardTitle>
-            <CardDescription className="text-sm">
-              View and cancel your active watch requests.
-            </CardDescription>
+            <CardDescription>View and cancel your active watch requests.</CardDescription>
           </div>
           <Button
             variant="outline"
-            size="sm"
             onClick={() => logoutMutation.mutate()}
-            className="h-10 w-full shrink-0 rounded-lg border-border/50 px-4 transition-colors hover:border-destructive/30 hover:bg-destructive/5 hover:text-destructive sm:h-8 sm:w-auto"
+            className="h-11 w-full rounded-lg border-border/50 hover:border-destructive/30 hover:bg-destructive/5 hover:text-destructive sm:h-9 sm:w-auto"
           >
-            <LogOut className="h-4 w-4 mr-2" /> Logout
+            <LogOut /> Logout
           </Button>
         </CardHeader>
-        <CardContent className="px-4 py-6 sm:px-6">
+        <CardContent className="py-5 sm:py-6">
           <WatchDashboard />
         </CardContent>
       </Card>
@@ -181,29 +178,26 @@ export const ManageWatches: React.FC = () => {
   }
 
   return (
-    <div className="flex flex-col items-center justify-center py-6 sm:py-10">
+    <div className="flex justify-center sm:py-8">
       <Card className="w-full max-w-md border-border/50 bg-card/40 shadow-sm backdrop-blur-sm">
-        <CardHeader className="items-center pt-8 text-center">
-          <div className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-2xl bg-primary/10 ring-1 ring-primary/20">
-            <Eye className="h-7 w-7 text-primary" />
+        <CardHeader className="justify-items-center pt-1 text-center sm:px-8 sm:pt-2">
+          <div className="mb-3 flex size-12 items-center justify-center rounded-xl bg-primary/10 ring-1 ring-primary/20">
+            <Eye className="size-6 text-primary" />
           </div>
-          <CardTitle className="text-2xl font-bold tracking-tight">Manage Watches</CardTitle>
-          <CardDescription className="mt-2 max-w-xs text-sm leading-relaxed">
+          <CardTitle className="text-xl leading-tight font-bold tracking-tight sm:text-2xl">
+            Manage Watches
+          </CardTitle>
+          <CardDescription className="leading-relaxed text-balance">
             {step === "email"
               ? "Enter your email to receive a secure access code."
               : "Enter the code sent to your email."}
           </CardDescription>
         </CardHeader>
-        <CardContent className="px-6 pb-8 pt-2 sm:px-8">
+        <CardContent className="sm:px-8 sm:pb-2">
           {step === "email" ? (
             <form onSubmit={handleRequestCode} className="space-y-5">
               <div className="space-y-2">
-                <Label
-                  htmlFor="email"
-                  className="text-xs font-bold uppercase tracking-widest text-muted-foreground ml-1"
-                >
-                  Email Address
-                </Label>
+                <Label htmlFor="email">Email Address</Label>
                 <Input
                   id="email"
                   type="email"
@@ -213,46 +207,34 @@ export const ManageWatches: React.FC = () => {
                     setEmail(e.target.value.trim())
                   }
                   required
-                  className="h-12 text-base rounded-lg border-border/50 focus:border-primary/50 focus:ring-primary/20 transition-all bg-muted/20"
+                  className="h-11 rounded-lg"
                 />
               </div>
               <Button
                 type="submit"
-                className="w-full h-12 rounded-lg font-bold"
+                className="h-11 w-full rounded-lg font-semibold"
                 disabled={requestMutation.isPending}
               >
-                {requestMutation.isPending ? (
-                  <Loader2 className="animate-spin mr-2 h-5 w-5" />
-                ) : null}
+                {requestMutation.isPending ? <Loader2 className="animate-spin" /> : null}
                 Send Access Code
               </Button>
             </form>
           ) : (
             <form onSubmit={handleVerifyCode} className="space-y-5">
               <div className="space-y-2">
-                <Label
-                  htmlFor="email"
-                  className="text-xs font-bold uppercase tracking-widest text-muted-foreground ml-1"
-                >
-                  Confirm Email
-                </Label>
+                <Label htmlFor="email">Confirm Email</Label>
                 <Input
                   id="email"
                   type="email"
                   value={email}
                   onChange={(e: React.ChangeEvent<HTMLInputElement>) => setEmail(e.target.value)}
                   required
-                  className="h-12 text-base rounded-lg bg-muted/40 opacity-70 cursor-not-allowed"
+                  className="h-11 rounded-lg disabled:opacity-70"
                   disabled={!!email && requestMutation.isSuccess}
                 />
               </div>
               <div className="space-y-2">
-                <Label
-                  htmlFor="token"
-                  className="text-xs font-bold uppercase tracking-widest text-muted-foreground ml-1"
-                >
-                  Access Code
-                </Label>
+                <Label htmlFor="token">Access Code</Label>
                 <Input
                   id="token"
                   type="text"
@@ -266,33 +248,31 @@ export const ManageWatches: React.FC = () => {
                     setToken(sanitizeToken(pasted));
                   }}
                   required
-                  className="uppercase text-center tracking-[0.2em] font-mono text-2xl h-14 rounded-lg border-border/50 focus:border-primary/50 focus:ring-primary/20 transition-all bg-muted/20"
+                  className="h-12 rounded-lg text-center font-mono text-xl tracking-[0.2em] uppercase md:text-xl"
                   autoComplete="one-time-code"
                   inputMode="text"
                 />
-                <p className="text-xs text-muted-foreground text-center mt-1">
+                <p className="text-center text-xs text-balance text-muted-foreground">
                   Paste your code — spaces are removed automatically
                 </p>
               </div>
-              <p className="rounded-lg border border-border/50 bg-muted/20 px-4 py-3 text-center text-sm leading-relaxed text-muted-foreground">
+              <p className="rounded-lg border border-border/50 bg-muted/20 px-4 py-3 text-center text-sm leading-relaxed text-pretty text-muted-foreground">
                 <span className="font-semibold text-foreground">Can&apos;t find the email?</span>{" "}
                 Check your spam folder and mark it as &ldquo;Not spam&rdquo; so you don&apos;t miss
                 future seat alerts.
               </p>
               <Button
                 type="submit"
-                className="w-full h-12 rounded-lg font-bold"
+                className="h-11 w-full rounded-lg font-semibold"
                 disabled={verifyMutation.isPending}
               >
-                {verifyMutation.isPending ? (
-                  <Loader2 className="animate-spin mr-2 h-5 w-5" />
-                ) : null}
+                {verifyMutation.isPending ? <Loader2 className="animate-spin" /> : null}
                 Verify Code
               </Button>
               <Button
                 variant="link"
                 type="button"
-                className="w-full text-muted-foreground font-semibold"
+                className="-mt-2 -mb-2 h-11 w-full text-muted-foreground"
                 onClick={() => setStep("email")}
               >
                 Use a different email

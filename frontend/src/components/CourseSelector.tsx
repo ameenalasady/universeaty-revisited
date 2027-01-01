@@ -123,7 +123,7 @@ export const CourseSelector: React.FC = () => {
             role="combobox"
             aria-expanded={isCoursePopoverOpen}
             className={cn(
-              "w-full justify-between h-11 rounded-lg px-3.5 font-normal",
+              "w-full justify-between h-11 rounded-lg font-normal",
               isError && "border-destructive/50 text-destructive"
             )}
             disabled={isDisabled}
@@ -135,28 +135,24 @@ export const CourseSelector: React.FC = () => {
               {selectedCourse || courseSelectPlaceholder}
             </span>
             {isLoading || isFetching ? (
-              <Loader2 className="ml-2 h-4 w-4 shrink-0 animate-spin" />
+              <Loader2 className="animate-spin" />
             ) : (
-              <ChevronsUpDown className="ml-2 h-4 w-4 shrink-0 opacity-50" />
+              <ChevronsUpDown className="opacity-50" />
             )}
           </Button>
         </PopoverTrigger>
         <PopoverContent
-          className="p-0 max-w-[80vw]"
+          className="w-(--radix-popover-trigger-width) p-0"
           side="bottom"
           align="start"
           avoidCollisions={false}
-          style={{ minWidth: "max(var(--radix-popover-trigger-width))" }}
         >
           <Command shouldFilter={false}>
-            <div className="flex items-center border-b px-3">
-              <CommandInput
-                value={courseSearchQuery}
-                onValueChange={setCourseSearchQuery}
-                placeholder="Search course..."
-                className="flex h-10 w-full rounded-md bg-transparent py-3 text-sm outline-none placeholder:text-muted-foreground disabled:cursor-not-allowed disabled:opacity-50 border-0 focus:ring-0 px-0"
-              />
-            </div>
+            <CommandInput
+              value={courseSearchQuery}
+              onValueChange={setCourseSearchQuery}
+              placeholder="Search course..."
+            />
             <CommandList ref={commandListRef} onScroll={handleCourseScroll}>
               {!isLoading && !isFetching && filteredAndDisplayedCourses.length === 0 && (
                 <CommandEmpty>
@@ -176,21 +172,13 @@ export const CourseSelector: React.FC = () => {
                     value={courseCode}
                     onSelect={handleCourseSelectInternal}
                   >
-                    <Check
-                      className={cn(
-                        "mr-2 h-4 w-4",
-                        // Use selectedCourse from context
-                        selectedCourse === courseCode ? "opacity-100" : "opacity-0"
-                      )}
-                    />
                     {courseCode}
+                    {/* Use selectedCourse from context */}
+                    {selectedCourse === courseCode && <Check className="ml-auto" />}
                   </CommandItem>
                 ))}
                 {canLoadMoreCourses && (
-                  <CommandItem
-                    disabled
-                    className="text-center text-xs text-muted-foreground opacity-75 py-1 !cursor-default"
-                  >
+                  <CommandItem disabled className="justify-center text-xs text-muted-foreground">
                     Scroll down to load more...
                   </CommandItem>
                 )}
