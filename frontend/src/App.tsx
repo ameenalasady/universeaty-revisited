@@ -7,6 +7,7 @@ import { GraduationCap } from "lucide-react";
 
 // Import components
 import Header from "./components/Header";
+import AlertsPausedNotice from "./components/AlertsPausedNotice";
 import TermSelector from "./components/TermSelector";
 import CourseSelector from "./components/CourseSelector";
 import CourseDetailsDisplay from "./components/CourseDetailsDisplay";
@@ -87,6 +88,7 @@ function App() {
             closeButton
           />
           <Header currentView={view} onViewChange={setView} />
+          {view !== "stop" && <AlertsPausedNotice />}
 
           <main className="flex-grow py-6 sm:py-8">
             {view === "stop" ? (

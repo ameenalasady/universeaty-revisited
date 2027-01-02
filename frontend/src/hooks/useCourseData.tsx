@@ -8,6 +8,7 @@ import {
   getSectionHistory,
   getTermbundle,
   getTextWatchLimit,
+  getAlertsPaused,
   Term,
   CourseDetails,
   WatchRequestPayload,
@@ -118,6 +119,18 @@ export const useTextWatchLimit = () => {
     staleTime: 1000 * 60 * 1,
     retry: false, // Until it is known, only email is offered
   });
+};
+
+/** False as long as it isn't known. Hidden tabs don't ask, and catch up when shown again. */
+export const useAlertsPaused = (): boolean => {
+  const { data, isSuccess } = useQuery<boolean, Error>({
+    queryKey: ["alertsPaused"],
+    queryFn: getAlertsPaused,
+    staleTime: 1000 * 60 * 1,
+    refetchInterval: 1000 * 60 * 5,
+    refetchOnWindowFocus: true,
+  });
+  return isSuccess && data;
 };
 
 export const useTermbundle = () => {

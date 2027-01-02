@@ -1,6 +1,7 @@
 # src/timetable_checker/email_quota.py
 
 import logging
+import os
 import sqlite3
 import threading
 import time
@@ -94,3 +95,93 @@ class DailyQuota:
                 )
         except sqlite3.Error as e:
             log.error(f"Could not correct the daily email count: {e}")
+
+
+class LimitRefusal:
+    """
+    Remembers when a provider last refused an email because of its sending limit, until
+    it accepts one again. Only the notice on the website uses this. A copy in SQLite
+    makes the notice survive a restart; it is only written when something changes.
+    """
+
+    def __init__(self, provider: str, db_path: str):
+        self._provider = provider
+        self._db_path = db_path
+        self._lock = threading.Lock()
+        self._refused_at: float | None = None
+        self._is_loaded = False
+
+    def _execute(self, sql: str, *values) -> tuple | None:
+        with closing(
+            sqlite3.connect(self._db_path, timeout=5, isolation_level=None)
+        ) as conn:
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS email_limit_refusals ("
+                "provider TEXT PRIMARY KEY, "
+                "refused_at REAL NOT NULL)"
+            )
+            return conn.execute(sql, values).fetchone()
+
+    def _load(self):
+        """Reads the copy from before a restart, once. The caller holds the lock."""
+        if self._is_loaded:
+            return
+        self._is_loaded = True
+        if not os.path.exists(self._db_path):
+            return
+        try:
+            row = self._execute(
+                "SELECT refused_at FROM email_limit_refusals WHERE provider = ?",
+                self._provider,
+            )
+            self._refused_at = row[0] if row else None
+        except sqlite3.Error as e:
+            log.error(f"Could not read whether a sending limit is reached: {e}")
+
+    def record(self):
+        with self._lock:
+            self._is_loaded = True
+            self._refused_at = time.time()
+            try:
+                self._execute(
+                    "INSERT OR REPLACE INTO email_limit_refusals "
+                    "(provider, refused_at) VALUES (?, ?)",
+                    self._provider,
+                    self._refused_at,
+                )
+            except sqlite3.Error as e:
+                log.error(f"Could not store that a sending limit is reached: {e}")
+
+    def clear(self):
+        with self._lock:
+            self._load()
+            if self._refused_at is None:
+                return
+            self._refused_at = None
+            try:
+                self._execute(
+                    "DELETE FROM email_limit_refusals WHERE provider = ?",
+                    self._provider,
+                )
+            except sqlite3.Error as e:
+                log.error(f"Could not store that a sending limit is over: {e}")
+
+    def still_counts(self, pause_seconds: int, resets_daily: bool) -> bool:
+        """
+        Whether there was a refusal that nothing has made outdated yet.
+
+        Args:
+            pause_seconds: How long the provider is left alone after a refusal.
+            resets_daily: Whether a daily quota starts again at midnight UTC, so that
+                          a refusal from the day before says nothing about today.
+                          Otherwise it counts for 24 hours, the longest that Gmail's
+                          limit lasts.
+        """
+        now = time.time()
+        if resets_daily:
+            oldest = min(_today_start(), now - pause_seconds)
+        else:
+            oldest = now - _DAY_SECONDS
+        with self._lock:
+            self._load()
+            return self._refused_at is not None and self._refused_at >= oldest
