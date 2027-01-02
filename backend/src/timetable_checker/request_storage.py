@@ -126,11 +126,14 @@ class RequestStorage:
                 # Added after the SMTP retry-storm incident so failed notify attempts
                 # back off exponentially instead of retrying every check cycle.
                 # --- Migration: the number to text, and when the person agreed to it ---
+                # --- Migration: when a text was sent, so that there is only one. A
+                # watch can stay pending for its email after that.
                 for column_def in (
                     "notify_fail_count INTEGER NOT NULL DEFAULT 0",
                     "last_notify_attempt_at TIMESTAMP",
                     "phone TEXT",
                     "phone_agreed_at TIMESTAMP",
+                    "texted_at TIMESTAMP",
                 ):
                     column_name = column_def.split()[0]
                     if not self._column_exists(
@@ -356,9 +359,10 @@ class RequestStorage:
 
         request_id = existing["id"]
         if not is_pending:
-            # The earlier watch is over, and so is the use of any number it had
+            # The earlier watch is over, and so are its failed emails and the use of any
+            # number it had
             cursor.execute(
-                f"UPDATE {self.WATCH_REQUESTS_TABLE} SET status = ?, notified_at = NULL, phone = ?, phone_agreed_at = ? WHERE id = ?",
+                f"UPDATE {self.WATCH_REQUESTS_TABLE} SET status = ?, notified_at = NULL, phone = ?, phone_agreed_at = ?, texted_at = NULL, notify_fail_count = 0, last_notify_attempt_at = NULL WHERE id = ?",
                 (self.STATUS_PENDING, phone, agreed_at, request_id),
             )
             return (
@@ -368,7 +372,7 @@ class RequestStorage:
             )
         if phone and not existing["phone"]:
             cursor.execute(
-                f"UPDATE {self.WATCH_REQUESTS_TABLE} SET phone = ?, phone_agreed_at = ? WHERE id = ?",
+                f"UPDATE {self.WATCH_REQUESTS_TABLE} SET phone = ?, phone_agreed_at = ?, texted_at = NULL WHERE id = ?",
                 (phone, agreed_at, request_id),
             )
             return (
@@ -543,7 +547,7 @@ class RequestStorage:
                 cursor.execute(
                     f"""SELECT id, CASE status WHEN ? THEN email END AS email, phone,
                                term_id, course_code, section_key, section_display,
-                               notify_fail_count, last_notify_attempt_at
+                               notify_fail_count, last_notify_attempt_at, texted_at
                         FROM {self.WATCH_REQUESTS_TABLE} WHERE {self.IS_PENDING}""",
                     (self.STATUS_PENDING,),
                 )

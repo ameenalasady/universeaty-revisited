@@ -254,6 +254,27 @@ def test_gives_up_on_one_request_without_affecting_the_others(tmp_path, outbox):
     assert statuses(client) == {worn_out: "error", fresh: "notified"}
 
 
+@pytest.mark.parametrize("section_in_batch", [False, True])
+def test_watching_again_starts_without_the_earlier_failures(
+    tmp_path, outbox, section_in_batch
+):
+    client = make_client(tmp_path, {FALL: {CHEM: sections("C01")}})
+    request_id = watch(client, EMAIL, CHEM, "C01")
+    for _ in range(NOTIFY_MAX_ATTEMPTS):
+        client.storage.record_notify_attempt(request_id, success=False)
+    cycle(client)
+    assert statuses(client) == {request_id: "error"}
+
+    if section_in_batch:
+        section = {"section_key": f"{CHEM}-C01", "section_display": "LEC C01"}
+        client.storage.add_or_update_batch_requests(EMAIL, FALL, CHEM, [section])
+    else:
+        assert watch(client, EMAIL, CHEM, "C01") == request_id
+    cycle(client)
+    assert statuses(client) == {request_id: "notified"}
+    assert len(outbox.sent) == 1
+
+
 def test_bad_recipient_ends_every_request_in_the_group(tmp_path, outbox):
     client = make_client(tmp_path, {FALL: {CHEM: sections("C01", "C02", "C03")}})
     mine = [watch(client, EMAIL, CHEM, s) for s in ("C01", "C02")]

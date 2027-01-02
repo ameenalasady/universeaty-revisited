@@ -25,12 +25,12 @@ Set these in `backend/.env` and restart the backend. The first four are required
 ## How it works
 
 - In the Watch popup, people enter an email address and, if they want texts too, a Canadian mobile number. The popup says how many watches can have texts at a time, and the time the number was entered is saved with the watch. Nobody confirms the number, so the limits below also protect people whose number someone else enters.
-- The text is sent after the email was accepted. Texts have their own queue, so they can't delay or fail an email.
+- The text is sent after the email was accepted. If the email can't be sent for now, for example because the daily limits of the email providers are reached, the text is sent without waiting for it. The watch stays active until the email is sent too, but doesn't text again. Texts have their own queue, so they can't delay or fail an email.
 - A number can be on 2 active watches at a time. Further ones are saved by email only. Watching all sections of a course at once with a number is refused if not all of them have a place, so the popup doesn't ask for a number when there are more than 2. A place is free again after the alert, when the term is over, or when the texts or the watch are stopped, which people can do on the Manage page.
 - While texts aren't available, the popup asks only for an email address.
 - A number is deleted from a watch when the watch is cancelled, when someone stops its texts on the Manage page or replies STOP, and an hour or two after the alert. The limits are counted from keyed hashes, which are kept.
 - Sections that open together are one text of one segment (136 characters, [Twilio's limit for a Canadian long code](https://www.twilio.com/en-us/guidelines/ca/sms)).
-- Nothing is sent twice. If Twilio doesn't answer, the text may have been sent, so it counts as paid for and isn't repeated.
+- Each watch sends one text, until the number is entered in it again. If Twilio doesn't answer, the text may have been sent, so it counts as paid for and isn't repeated.
 
 ### Watches with only a number
 

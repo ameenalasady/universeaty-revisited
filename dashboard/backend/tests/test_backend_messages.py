@@ -243,6 +243,36 @@ def test_text_that_is_not_sent(backend_log, sms, db):
     ]
 
 
+def test_text_while_emails_are_paused(backend_log, sms, servers, tmp_path):
+    """It counts as a text, and the email only once it is sent."""
+    client = make_client(tmp_path, {FALL: {MATH: {"C01": 3}}})
+    client.sms = sms
+    client.storage.add_or_update_request(
+        STUDENT, FALL, MATH, f"{MATH}-C01", "LEC C01", PHONE
+    )
+
+    def check_twice():
+        for _ in range(2):
+            run_check(client)
+            run_workers(client)
+            while not sms._queue.empty():
+                sms._send_alert(*sms._queue.get())
+        return backend_log()
+
+    for provider in servers:
+        provider.circuit.record_sending_limit()
+    accepted = SendResult(Outcome.ACCEPTED)
+    with patch.object(twilio_api, "send_message", return_value=accepted) as send:
+        stats = check_twice()
+        assert not stats.emails and not stats.alerts_not_sent
+        assert not stats.text_problems
+        for provider in servers:
+            provider.circuit.record_success()
+        stats = check_twice()
+    assert send.call_count == 1
+    assert len(stats.emails) == 1 and not stats.text_problems
+
+
 # --- The API ---
 
 
