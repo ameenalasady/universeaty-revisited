@@ -1,5 +1,5 @@
 """
-Tests for the primary SMTP provider and the Gmail backup.
+Tests for the primary and the secondary SMTP provider and the Gmail backup.
 
 Everything runs against fake servers on localhost. The email modules are loaded
 under a private package name, without the real package's __init__ (which starts
@@ -34,15 +34,34 @@ GMAIL_SENDER = "backup@gmail.example"
 GMAIL_PASSWORD = "gmail-secret"
 PRIMARY_SENDER = "alerts@primary.example"
 PRIMARY_PASSWORD = "primary-secret"
+SECONDARY_SENDER = "alerts@secondary.example"
+SECONDARY_PASSWORD = "secondary-secret"
 STUDENT = "student@school.example"
 
-# Replies from Gmail's and Resend's documentation, except where noted
+# Replies from Gmail's, Resend's and Amazon SES's documentation, except where noted
 RESEND_DAILY_QUOTA = "You have exceeded your daily email sending quota."
 RESEND_MONTHLY_QUOTA = "You have exceeded your monthly email sending quota."
 GMAIL_LIMIT = (
     "550-5.4.5 Daily user sending limit exceeded. For more information on Gmail\r\n"
     "550 5.4.5 sending limits go to https://support.google.com/a/answer/166852"
 )
+SES_RATE = "454 Throttling failure: Maximum sending rate exceeded."
+SES_DAILY_QUOTA = "454 Throttling failure: Daily message quota exceeded."
+SES_NOT_THE_RECIPIENT = [
+    SES_RATE,
+    SES_DAILY_QUOTA,
+    "454 Temporary authentication failure",
+    "451 Temporary service failure",
+    # While the account is in the sandbox, this is about the recipient's address. It can
+    # still be fine, so it must not end the watch.
+    "554 Message rejected: Email address is not verified. The following identities "
+    f"failed the check in region US-EAST-1: {STUDENT}",
+    "554 Message rejected: Email address is not verified.",
+    "554 Access denied: User is not authorized to perform ses:SendRawEmail",
+    "554 Transaction failed: Address contains illegal characters in domain",
+    # As worded by its API
+    "554 Configuration set does not exist",
+]
 BAD_RECIPIENT = [
     "550-5.1.1 The email account that you tried to reach does not exist. Please try\r\n"
     "550 5.1.1 double-checking the recipient's email address for typos",
@@ -149,14 +168,16 @@ def servers(certificate_authority, monkeypatch, tmp_path):
     ca_file = tmp_path / "ca.pem"
     certificate_authority.cert_pem.write_to_path(ca_file)
     monkeypatch.setenv("SSL_CERT_FILE", str(ca_file))
-    certificate = certificate_authority.issue_cert("localhost")
+    certificate = certificate_authority.issue_cert("localhost", "127.0.0.1")
     started = types.SimpleNamespace(
         primary=FakeServer(certificate, "primary-login", PRIMARY_PASSWORD, False),
+        secondary=FakeServer(certificate, "secondary-login", SECONDARY_PASSWORD, False),
         gmail=FakeServer(certificate, GMAIL_SENDER, GMAIL_PASSWORD, True),
         certificate=certificate,
     )
     yield started
     started.primary.stop()
+    started.secondary.stop()
     started.gmail.stop()
 
 
@@ -169,7 +190,7 @@ def load(servers, monkeypatch, tmp_path):
             if name.startswith(PACKAGE):
                 del sys.modules[name]
         for name in list(os.environ):
-            if name.startswith(("PRIMARY_SMTP_", "EMAIL_", "SMTP_")):
+            if name.startswith(("PRIMARY_", "SECONDARY_", "EMAIL_", "SMTP_")):
                 monkeypatch.delenv(name)
         monkeypatch.setattr(dotenv, "load_dotenv", lambda *args, **kwargs: False)
         monkeypatch.setenv("EMAIL_SENDER", GMAIL_SENDER)
@@ -206,11 +227,34 @@ def primary_settings(servers):
     }
 
 
+@pytest.fixture
+def secondary_settings(servers):
+    return {
+        # The same machine as "localhost", but another name to count by
+        "SECONDARY_SMTP_HOST": "127.0.0.1",
+        "SECONDARY_SMTP_PORT": servers.secondary.port,
+        "SECONDARY_SMTP_USERNAME": "secondary-login",
+        "SECONDARY_SMTP_PASSWORD": SECONDARY_PASSWORD,
+        "SECONDARY_SMTP_SENDER": SECONDARY_SENDER,
+    }
+
+
+@pytest.fixture
+def all_settings(primary_settings, secondary_settings):
+    return {**primary_settings, **secondary_settings}
+
+
 @pytest.fixture(autouse=True)
 def no_credentials_in_logs(caplog):
     caplog.set_level(logging.DEBUG)
     yield
-    for secret in (GMAIL_PASSWORD, PRIMARY_PASSWORD, "primary-login"):
+    for secret in (
+        GMAIL_PASSWORD,
+        PRIMARY_PASSWORD,
+        "primary-login",
+        SECONDARY_PASSWORD,
+        "secondary-login",
+    ):
         assert secret not in caplog.text
 
 
@@ -283,10 +327,10 @@ def test_invalid_value_warns_and_uses_gmail(
 
 def test_defaults(load, primary_settings):
     email_utils = load(**{**primary_settings, "PRIMARY_SMTP_PORT": ""})
-    primary = email_utils._providers[0]
+    primary, gmail = email_utils._providers
     assert (primary.port, primary.implicit_tls) == (587, False)
-    assert email_utils.PRIMARY_SMTP_DAILY_LIMIT == 100
-    assert email_utils.PRIMARY_SMTP_AUTH_RESERVE == 20
+    assert (primary.quota._limit, primary.auth_reserve) == (100, 20)
+    assert (gmail.quota, gmail.auth_reserve) == (None, 0)
 
 
 def test_port_465_uses_tls_from_the_start(load, primary_settings):
@@ -581,6 +625,277 @@ def test_gmail_only_circuit_breaker(load, servers):
     assert email_utils.is_smtp_circuit_open()
 
 
+# --- Primary, secondary, Gmail ---
+
+
+def email_warnings(caplog):
+    return [
+        r.getMessage()
+        for r in caplog.records
+        if r.levelname == "WARNING" and r.name.endswith("email_utils")
+    ]
+
+
+def received(servers):
+    """How many emails the primary, the secondary and Gmail have accepted."""
+    return tuple(
+        len(server.messages)
+        for server in (servers.primary, servers.secondary, servers.gmail)
+    )
+
+
+@pytest.fixture
+def load_three(load, all_settings):
+    """Loads email_utils with three providers, and room for 2 alerts and a code each."""
+    limits = {
+        f"{which}_SMTP_{name}": value
+        for which in ("PRIMARY", "SECONDARY")
+        for name, value in (("DAILY_LIMIT", 3), ("AUTH_RESERVE", 1))
+    }
+    return lambda **settings: load(**{**all_settings, **limits, **settings})
+
+
+def test_primary_alone_logs_the_same_as_ever(load, primary_settings, caplog):
+    assert len(load(**primary_settings)._providers) == 2
+    assert (
+        "Sending emails through localhost as alerts@primary.example, up to 100 a day "
+        "(20 of them kept for access codes), with Gmail as the backup."
+    ) in caplog.messages
+    assert "econdary" not in caplog.text
+
+
+def test_defaults_of_the_secondary(load, all_settings, caplog):
+    email_utils = load(**{**all_settings, "SECONDARY_SMTP_PORT": ""})
+    primary, secondary, _ = email_utils._providers
+    for provider in (primary, secondary):
+        assert (provider.quota._limit, provider.auth_reserve) == (100, 20)
+    assert (secondary.port, secondary.implicit_tls) == (587, False)
+    assert (
+        "Sending emails through localhost as alerts@primary.example, up to 100 a day "
+        "(20 of them kept for access codes), then through 127.0.0.1 as "
+        "alerts@secondary.example, up to 100 a day (20 of them kept for access codes), "
+        "with Gmail as the backup."
+    ) in caplog.messages
+
+
+def test_order_by_daily_limit_and_reserve(load_three, servers):
+    email_utils = load_three()
+    counts = []
+    for send in (send_alert, send_code):
+        for _ in range(6 if send is send_alert else 3):
+            assert send(email_utils)
+            counts.append(received(servers))
+    assert counts == [
+        *((1, 0, 0), (2, 0, 0), (2, 1, 0), (2, 2, 0), (2, 2, 1), (2, 2, 2)),
+        *((3, 2, 2), (3, 3, 2), (3, 3, 3)),
+    ]
+    for envelope, message in servers.secondary.messages:
+        assert envelope.mail_from == SECONDARY_SENDER
+        assert message.get_all("From") == [f"Universeaty Alerts <{SECONDARY_SENDER}>"]
+
+
+def test_counts_survive_a_restart_for_each_provider(load_three, servers):
+    for _ in range(5):
+        assert send_alert(load_three())
+    assert received(servers) == (2, 2, 1)
+    primary, secondary, _ = load_three()._providers
+    assert [p.quota.has_room(1) for p in (primary, secondary)] == [False, False]
+    assert [p.quota.has_room() for p in (primary, secondary)] == [True, True]
+
+
+@pytest.mark.parametrize("send", [send_alert, send_code])
+@pytest.mark.parametrize(
+    "broken",
+    [
+        {"reject_login": True},
+        {"sender_reply": f"450 {RESEND_DAILY_QUOTA}"},
+        {"data_reply": f"550 {RESEND_MONTHLY_QUOTA}"},
+        {"data_reply": NOT_THE_RECIPIENT[2]},
+        {"drop_after_data": True},
+        "unreachable",
+        "breaker open",
+    ],
+    ids=str,
+)
+def test_each_way_to_the_next_provider(load_three, servers, broken, send):
+    email_utils = load_three()
+    for position, name in enumerate(("primary", "secondary")):
+        server = getattr(servers, name)
+        if broken == "unreachable":
+            server.stop()
+        elif broken == "breaker open":
+            circuit = email_utils._providers[position].circuit
+            for _ in range(email_utils.SMTP_CIRCUIT_FAILURE_THRESHOLD):
+                circuit.record_failure()
+        else:
+            for attribute, value in broken.items():
+                setattr(server, attribute, value)
+        next_server = (servers.secondary, servers.gmail)[position]
+        assert send(email_utils)
+        assert len(next_server.messages) == 1
+
+
+@pytest.mark.parametrize("stage", ["sender_reply", "recipient_reply", "data_reply"])
+@pytest.mark.parametrize("reply", SES_NOT_THE_RECIPIENT)
+def test_refusals_by_ses_use_gmail(load_three, servers, stage, reply):
+    servers.primary.stop()
+    setattr(servers.secondary, stage, reply)
+    email_utils = load_three()
+    assert send_alert(email_utils)
+    assert send_code(email_utils)
+    assert received(servers) == (0, 0, 2)
+    # Only the quota answer pauses it at once. The other ones don't last.
+    is_quota = reply == SES_DAILY_QUOTA
+    assert email_utils._providers[1].circuit.is_limited() == is_quota
+    assert servers.secondary.attempts == (1 if is_quota else 2)
+
+
+@pytest.mark.parametrize("stage", ["recipient_reply", "data_reply"])
+@pytest.mark.parametrize("reply", BAD_RECIPIENT)
+def test_bad_recipient_at_the_secondary_ends_the_attempt(
+    load_three, servers, stage, reply
+):
+    servers.primary.stop()
+    setattr(servers.secondary, stage, reply)
+    email_utils = load_three()
+    for send in (send_alert, send_code):
+        with pytest.raises(email_utils.EmailRecipientInvalidError):
+            send(email_utils)
+    assert servers.gmail.logins == 0
+
+
+def test_bad_recipient_at_the_primary_is_not_tried_again(load_three, servers):
+    servers.primary.data_reply = BAD_RECIPIENT[0]
+    email_utils = load_three()
+    with pytest.raises(email_utils.EmailRecipientInvalidError):
+        send_alert(email_utils)
+    assert (servers.secondary.logins, servers.gmail.logins) == (0, 0)
+
+
+def test_all_three_down(load_three, servers):
+    for server in (servers.primary, servers.secondary, servers.gmail):
+        server.stop()
+    assert send_alert(load_three(), sender=None) is False
+
+
+@pytest.mark.parametrize("used_up_by", ["our limit", "its answer"])
+def test_room_at_the_secondary_keeps_alerts_going(load_three, servers, used_up_by):
+    """The first provider and Gmail are used up, but the second one isn't."""
+    email_utils = load_three()
+    primary, secondary, gmail = email_utils._providers
+    gmail.circuit.record_sending_limit()
+    if used_up_by == "our limit":
+        assert all([primary.quota.reserve() for _ in range(3)])
+    else:
+        primary.circuit.record_sending_limit()
+
+    def state():
+        return (
+            email_utils.is_smtp_circuit_open(),
+            email_utils.is_sending_limit_reached(),
+            email_utils.are_alerts_paused(),
+        )
+
+    assert state() == (False, False, False)
+    assert all([send_alert(email_utils) for _ in range(2)])
+    assert received(servers) == (0, 2, 0)
+    # Only the reserve is left now, which access codes can use
+    assert state() == (True, True, True)
+    assert not send_alert(email_utils)
+    assert send_code(email_utils)
+    assert received(servers) == (0, 3, 0)
+
+
+@pytest.mark.parametrize("full", range(8))
+def test_paused_only_if_all_three_are_used_up(load_three, full):
+    email_utils = load_three()
+    for position, provider in enumerate(email_utils._providers):
+        if full & 1 << position:
+            provider.circuit.record_sending_limit()
+    everything_full = full == 7
+    assert email_utils.are_alerts_paused() == everything_full
+    assert email_utils.is_smtp_circuit_open() == everything_full
+    assert email_utils.is_sending_limit_reached() == everything_full
+
+
+def test_quota_answer_of_ses_counts_as_full_until_it_sends_again(
+    load_three, servers, set_now
+):
+    servers.primary.data_reply = f"550 {RESEND_MONTHLY_QUOTA}"
+    servers.secondary.data_reply = SES_DAILY_QUOTA
+    servers.gmail.data_reply = GMAIL_LIMIT
+    email_utils = load_three()
+    set_now(12)
+    assert not send_alert(email_utils)
+    email_utils = load_three()  # a restart
+    set_now(13)
+    assert email_utils.are_alerts_paused()
+    servers.secondary.data_reply = "250 OK"
+    assert send_alert(email_utils)
+    assert received(servers) == (0, 1, 0)
+    assert not email_utils.are_alerts_paused()
+
+
+def test_outage_of_the_secondary_is_not_a_sending_limit(load_three, servers):
+    servers.secondary.reject_login = True
+    email_utils = load_three(SMTP_CIRCUIT_FAILURE_THRESHOLD=1)
+    primary, _, gmail = email_utils._providers
+    for provider in (primary, gmail):
+        provider.circuit.record_sending_limit()
+    assert not send_alert(email_utils)
+    assert email_utils.is_smtp_circuit_open()
+    assert not email_utils.are_alerts_paused()
+
+
+@pytest.mark.parametrize(
+    ("name", "value", "problem"),
+    [
+        *((name, "", "missing") for name in ("HOST", "USERNAME", "PASSWORD", "SENDER")),
+        ("PORT", "smtp", "not a whole number of at least 1"),
+        ("DAILY_LIMIT", "0", "not a whole number of at least 1"),
+        ("AUTH_RESERVE", "100", "not below"),
+        ("SENDER", "Universeaty <alerts@secondary.example>", "not a plain email"),
+    ],
+)
+@pytest.mark.parametrize("which", ["PRIMARY", "SECONDARY"])
+def test_one_that_is_not_usable_leaves_the_other(
+    load, servers, all_settings, caplog, which, name, value, problem
+):
+    email_utils = load(**{**all_settings, f"{which}_SMTP_{name}": value})
+    [warning] = email_warnings(caplog)
+    assert f"The {which.lower()} SMTP provider is not set up correctly" in warning
+    assert f"{which}_SMTP_{name} is {problem}" in warning
+    assert len(email_utils._providers) == 2
+    assert send_alert(email_utils)
+    assert received(servers) == ((0, 1, 0) if which == "PRIMARY" else (1, 0, 0))
+
+
+def test_only_the_secondary_is_used_first(load, servers, secondary_settings, caplog):
+    email_utils = load(
+        **secondary_settings,
+        SECONDARY_SMTP_DAILY_LIMIT=2,
+        SECONDARY_SMTP_AUTH_RESERVE=0,
+    )
+    assert not email_warnings(caplog)
+    assert all([send_alert(email_utils) for _ in range(3)])
+    assert received(servers) == (0, 2, 1)
+
+
+def test_same_host_twice_uses_only_the_primary(load, servers, all_settings, caplog):
+    email_utils = load(**{**all_settings, "SECONDARY_SMTP_HOST": "LOCALHOST"})
+    [warning] = email_warnings(caplog)
+    assert "SECONDARY_SMTP_HOST is the same as PRIMARY_SMTP_HOST" in warning
+    assert len(email_utils._providers) == 2
+    assert send_alert(email_utils)
+    assert received(servers) == (1, 0, 0)
+
+
+def test_passwords_are_not_shown_with_the_settings(load, all_settings):
+    shown = repr(load(**all_settings).SMTP_PROVIDERS)
+    assert SECONDARY_SENDER in shown
+    assert PRIMARY_PASSWORD not in shown and SECONDARY_PASSWORD not in shown
+
+
 # --- Gmail's own refusals, with or without a primary provider ---
 
 
@@ -808,8 +1123,8 @@ def test_unusable_database_does_not_stop_emails_or_the_status(load, servers, tmp
 def watch_client(load, monkeypatch, tmp_path):
     """Returns a function that makes the real client with two watches on an open section."""
 
-    def _make():
-        email_utils = load(NOTIFY_BACKOFF_MAX_SECONDS=0)
+    def _make(**settings):
+        email_utils = load(NOTIFY_BACKOFF_MAX_SECONDS=0, **settings)
         module = importlib.import_module(f"{PACKAGE}.timetable_client")
         client_class = module.McMasterTimetableClient
         monkeypatch.setattr(client_class, "_initialize", lambda self: None)
@@ -870,3 +1185,17 @@ def test_other_refusals_still_end_the_watch_in_the_end(watch_client, servers):
         statuses = check_watches(client)
         email_utils._providers[-1].circuit._open_until = 0.0
     assert statuses == ["error", "error"]
+
+
+def test_watches_are_alerted_through_the_secondary(watch_client, servers, all_settings):
+    """Resend's and Gmail's limits are reached, so everything depends on Amazon SES."""
+    servers.primary.data_reply = f"550 {RESEND_DAILY_QUOTA}"
+    servers.secondary.data_reply = SES_NOT_THE_RECIPIENT[4]
+    servers.gmail.data_reply = GMAIL_LIMIT
+    email_utils, client = watch_client(**all_settings)
+    assert check_watches(client) == ["pending", "pending"]  # not "error"
+    assert not email_utils.is_smtp_circuit_open()
+
+    servers.secondary.data_reply = "250 OK"
+    assert check_watches(client) == ["notified", "notified"]
+    assert received(servers) == (0, 2, 0)

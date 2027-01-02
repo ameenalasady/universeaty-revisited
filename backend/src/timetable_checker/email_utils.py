@@ -27,16 +27,9 @@ from .config import (
     EMAIL_RATE_PER_MINUTE,
     EMAIL_REPLY_TO,
     EMAIL_SENDER,
-    PRIMARY_SMTP_AUTH_RESERVE,
-    PRIMARY_SMTP_DAILY_LIMIT,
-    PRIMARY_SMTP_ENABLED,
-    PRIMARY_SMTP_HOST,
-    PRIMARY_SMTP_PASSWORD,
-    PRIMARY_SMTP_PORT,
-    PRIMARY_SMTP_SENDER,
-    PRIMARY_SMTP_USERNAME,
     SMTP_CIRCUIT_COOLDOWN_SECONDS,
     SMTP_CIRCUIT_FAILURE_THRESHOLD,
+    SMTP_PROVIDERS,
     SUPPORT_LINK,
     TEMPLATE_DIR,
     UNIVERSEATY_URL,
@@ -211,6 +204,7 @@ class _Provider:
         sender: str | None,
         implicit_tls: bool,
         quota: DailyQuota | None = None,
+        auth_reserve: int = 0,
     ):
         self.name = name
         self.host = host
@@ -220,8 +214,13 @@ class _Provider:
         self.sender = sender
         self.implicit_tls = implicit_tls
         self.quota = quota
+        self.auth_reserve = auth_reserve  # part of the quota that alerts can't use
         self.rate_limiter = _RateLimiter(EMAIL_RATE_PER_MINUTE)
         self.circuit = _CircuitBreaker(name)
+
+    def has_room_for_alert(self) -> bool:
+        """Whether our own daily limit still allows a seat alert."""
+        return self.quota is None or self.quota.has_room(self.auth_reserve)
 
 
 def _build_providers() -> list[_Provider]:
@@ -238,25 +237,29 @@ def _build_providers() -> list[_Provider]:
         sender=EMAIL_SENDER,
         implicit_tls=True,
     )
-    if not PRIMARY_SMTP_ENABLED:
+    if not SMTP_PROVIDERS:
         return [gmail]
 
-    log.info(
-        f"Sending emails through {PRIMARY_SMTP_HOST} as {PRIMARY_SMTP_SENDER}, up to "
-        f"{PRIMARY_SMTP_DAILY_LIMIT} a day ({PRIMARY_SMTP_AUTH_RESERVE} of them kept "
-        f"for access codes), with Gmail as the backup."
+    described = ", then through ".join(
+        f"{settings.host} as {settings.sender}, up to {settings.daily_limit} a day "
+        f"({settings.auth_reserve} of them kept for access codes)"
+        for settings in SMTP_PROVIDERS
     )
-    primary = _Provider(
-        name=PRIMARY_SMTP_HOST,
-        host=PRIMARY_SMTP_HOST,
-        port=PRIMARY_SMTP_PORT,
-        username=PRIMARY_SMTP_USERNAME,
-        password=PRIMARY_SMTP_PASSWORD,
-        sender=PRIMARY_SMTP_SENDER,
-        implicit_tls=PRIMARY_SMTP_PORT == 465,
-        quota=DailyQuota(PRIMARY_SMTP_HOST, PRIMARY_SMTP_DAILY_LIMIT, DATABASE_PATH),
-    )
-    return [primary, gmail]
+    log.info(f"Sending emails through {described}, with Gmail as the backup.")
+    return [
+        _Provider(
+            name=settings.host,
+            host=settings.host,
+            port=settings.port,
+            username=settings.username,
+            password=settings.password,
+            sender=settings.sender,
+            implicit_tls=settings.port == 465,
+            quota=DailyQuota(settings.host, settings.daily_limit, DATABASE_PATH),
+            auth_reserve=settings.auth_reserve,
+        )
+        for settings in SMTP_PROVIDERS
+    ] + [gmail]
 
 
 _providers = _build_providers()
@@ -265,11 +268,7 @@ _providers = _build_providers()
 def is_smtp_circuit_open() -> bool:
     """Returns True if no provider can currently take a seat alert (sends should be skipped)."""
     return all(
-        provider.circuit.is_open()
-        or (
-            provider.quota is not None
-            and not provider.quota.has_room(PRIMARY_SMTP_AUTH_RESERVE)
-        )
+        provider.circuit.is_open() or not provider.has_room_for_alert()
         for provider in _providers
     )
 
@@ -287,19 +286,16 @@ def are_alerts_paused() -> bool:
     """
     Returns True if seat alerts can't be sent because every provider is at its sending
     limit, for the notice on the website. Unlike is_sending_limit_reached(), this stays
-    True when the pause after a refusal ends, until Gmail accepts an email or the primary
-    provider has room for alerts again. Other failures don't count, as they aren't a
+    True when the pause after a refusal ends, until that provider accepts an email or
+    another one has room for alerts again. Other failures don't count, as they aren't a
     limit. Never contacts a provider.
     """
-    has_primary = len(_providers) > 1
+    gmail_is_backup = len(_providers) > 1
     return all(
         provider.circuit.limit_refusal.still_counts(
-            SENDING_LIMIT_PAUSE_SECONDS, resets_daily=has_primary
+            SENDING_LIMIT_PAUSE_SECONDS, resets_daily=gmail_is_backup
         )
-        or (
-            provider.quota is not None
-            and not provider.quota.has_room(PRIMARY_SMTP_AUTH_RESERVE)
-        )
+        or not provider.has_room_for_alert()
         # Gmail first: normally it has no refusal, which settles it
         for provider in reversed(_providers)
     )
@@ -308,7 +304,7 @@ def are_alerts_paused() -> bool:
 # --- Daily Send Cap Warning ---
 # Personal Gmail accounts are limited to roughly 500 recipients/24h. We don't enforce
 # this (see EMAIL_DAILY_WARN_THRESHOLDS in config), just log loudly as we approach it.
-# Only counts Gmail sends; a primary provider has its own DailyQuota.
+# Only counts Gmail sends; the other providers have their own DailyQuota.
 _daily_lock = threading.Lock()
 _daily_count = 0
 _daily_date = None
@@ -620,7 +616,10 @@ def _is_clearly_bad_recipient(error: str) -> bool:
             return re.search(r"inactive|disabled", text) is not None
         # RFC 3463: bad mailbox, bad domain, bad syntax, moved, no mail accepted
         return enhanced_code.group() in {"5.1.1", "5.1.2", "5.1.3", "5.1.6", "5.1.10"}
-    if re.search(r"sender|from|quota|limit|credit|suspend|polic|spam|block|auth", text):
+    if re.search(
+        r"sender|from|quota|limit|credit|suspend|polic|spam|block|auth|configuration",
+        text,
+    ):
         return False
     return any(
         phrase in text
@@ -780,7 +779,7 @@ def send_email(
     """
     Sends a single HTML email using a new, one-shot SMTP connection.
     Intended for low-volume, latency-sensitive sends (e.g. auth emails) where
-    connection reuse isn't worthwhile. These may use the part of the primary
+    connection reuse isn't worthwhile. These may use the part of a
     provider's daily limit that is kept free for them. High-volume notification
     sends should use PersistentSmtpSender instead.
 
@@ -795,7 +794,7 @@ def send_email(
 
     sender = PersistentSmtpSender()
     try:
-        return sender._deliver(email_address, em, subject, keep_free=0)
+        return sender._deliver(email_address, em, subject, is_alert=False)
     finally:
         sender.close()
 
@@ -840,14 +839,14 @@ class PersistentSmtpSender:
                 pass
 
     def _deliver(
-        self, email_address: str, em: EmailMessage, subject: str, keep_free: int
+        self, email_address: str, em: EmailMessage, subject: str, is_alert: bool
     ) -> bool:
         """
-        Tries each provider in turn until one accepts the message. `keep_free` is
-        how much of a provider's daily limit this message must leave unused.
+        Tries each provider in turn until one accepts the message. Alerts leave the
+        part of each daily limit unused that is kept for access codes.
         """
         return any(
-            self._send_through(provider, email_address, em, subject, keep_free)
+            self._send_through(provider, email_address, em, subject, is_alert)
             for provider in _providers
         )
 
@@ -857,7 +856,7 @@ class PersistentSmtpSender:
         email_address: str,
         em: EmailMessage,
         subject: str,
-        keep_free: int,
+        is_alert: bool,
     ) -> bool:
         if provider.circuit.is_open():
             log.warning(
@@ -867,7 +866,9 @@ class PersistentSmtpSender:
 
         reservation = None
         if provider.quota is not None:
-            reservation = provider.quota.reserve(keep_free)
+            reservation = provider.quota.reserve(
+                provider.auth_reserve if is_alert else 0
+            )
             if reservation is None:
                 log.info(
                     f"No daily quota left on {provider.name} for the email to {email_address}."
@@ -928,9 +929,7 @@ class PersistentSmtpSender:
         em = _prepare_message(email_address, subject, html_body, text_body, headers)
         if em is None:
             return False
-        return self._deliver(
-            email_address, em, subject, keep_free=PRIMARY_SMTP_AUTH_RESERVE
-        )
+        return self._deliver(email_address, em, subject, is_alert=True)
 
     def close(self):
         """Closes the underlying connections, if open. Call on worker shutdown."""

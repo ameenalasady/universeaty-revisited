@@ -105,14 +105,24 @@ def test_check_that_ends_early(backend_log, tmp_path):
 
 @pytest.fixture
 def servers(tmp_path, monkeypatch):
-    """Two providers that don't connect anywhere. Set `sendmail` to make one fail."""
+    """Providers that don't connect anywhere. Set `sendmail` to make one fail."""
     providers = {}
-    for name, quota in (
-        ("smtp.primary.example", DailyQuota("smtp.primary.example", 2, tmp_path / "q")),
-        ("Gmail", None),
+    for name, limit, reserve in (
+        ("smtp.primary.example", 2, 1),
+        ("smtp.secondary.example", 1, 0),
+        ("Gmail", None, 0),
     ):
+        quota = DailyQuota(name, limit, tmp_path / "q") if limit else None
         provider = email_utils._Provider(
-            name, "localhost", 1, "user", "password", "us@example.com", True, quota
+            name,
+            "localhost",
+            1,
+            "user",
+            "password",
+            "us@example.com",
+            True,
+            quota,
+            reserve,
         )
         provider.rate_limiter = Mock()
         provider.smtp = Mock(outcome_unknown=False)
@@ -122,7 +132,6 @@ def servers(tmp_path, monkeypatch):
     monkeypatch.setattr(email_utils, "_open_connection", lambda p: p.smtp)
     monkeypatch.setattr(email_utils, "EMAIL_SENDER", "us@example.com")
     monkeypatch.setattr(email_utils, "EMAIL_PASSWORD", "password")
-    monkeypatch.setattr(email_utils, "PRIMARY_SMTP_AUTH_RESERVE", 1)
     return list(providers.values())
 
 
@@ -135,7 +144,9 @@ def send_alert(tmp_path, email=STUDENT):
 
 def test_emails_by_provider_and_kind(backend_log, servers, tmp_path):
     send_alert(tmp_path)
-    send_alert(tmp_path, "other@example.com")  # over the daily share for alerts
+    # Over the primary's daily share for alerts, and then the secondary's as well
+    send_alert(tmp_path, "second@example.com")
+    send_alert(tmp_path, "third@example.com")
     # In a thread like the API's, whose name has a space
     thread = threading.Thread(
         target=email_utils.send_auth_email, args=(STUDENT, "ABC-123", "https://x.test")
@@ -145,10 +156,10 @@ def test_emails_by_provider_and_kind(backend_log, servers, tmp_path):
     stats = backend_log()
     assert [(e.provider, e.is_code) for e in stats.emails] == [
         ("smtp.primary.example", False),
+        ("smtp.secondary.example", False),
         ("Gmail", False),
         ("smtp.primary.example", True),
     ]
-    assert stats.primary_provider == "smtp.primary.example"
     assert not stats.email_problems and not stats.alerts_not_sent
 
 
@@ -160,12 +171,12 @@ def test_failed_emails(backend_log, servers, tmp_path):
     send_alert(tmp_path)
     stats = backend_log()
     assert len(stats.alerts_not_sent) == 1
-    assert ["451" in p.text for p in stats.email_problems] == [True, True]
+    assert ["451" in p.text for p in stats.email_problems] == [True] * 3
     assert not stats.emails and not stats.provider_paused_until
 
 
 def test_paused_provider(backend_log, servers):
-    primary, gmail = servers
+    primary, _, gmail = servers
     primary.circuit.record_sending_limit()
     for _ in range(email_utils.SMTP_CIRCUIT_FAILURE_THRESHOLD):
         gmail.circuit.record_failure()
@@ -321,7 +332,6 @@ MESSAGES = (
         "INFO",
         "HTML Email successfully sent to a@b.ca with subject 'x' via Gmail",
     ),
-    ("email_utils", "INFO", "No daily quota left on fake.example for the email to a"),
     (
         "email_utils",
         "ERROR",

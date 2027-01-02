@@ -15,10 +15,11 @@ export interface Verdict {
   message: string | null;
 }
 
-/** "smtp.resend.com" is Resend */
+/** "smtp.resend.com" is Resend, "email-smtp.us-east-1.amazonaws.com" is Amazon SES */
 export function providerName(name: string | null): string {
   if (!name) return "Primary provider";
   const domain = name.split(".").at(-2) ?? name;
+  if (domain === "amazonaws") return "Amazon SES";
   return domain[0].toUpperCase() + domain.slice(1);
 }
 
@@ -60,8 +61,7 @@ export function judgeSeatChecks(checks: SeatChecks): Verdict {
 }
 
 export function judgeEmail(email: EmailHealth): Verdict {
-  const { level, primary, backup } = email;
-  const name = providerName(primary?.name ?? null);
+  const { level, providers, backup, passed } = email;
   if (email.stopped) {
     return {
       level,
@@ -69,13 +69,26 @@ export function judgeEmail(email: EmailHealth): Verdict {
       message: "No provider takes emails right now. Alerts wait and are tried again.",
     };
   }
-  if (primary && email.backup_reason) {
-    const message = {
-      daily_share_used: `${name} has only the emails left that are kept for access codes. Alerts go through ${backup.name} until ${formatTime(primary.resets_at)}.`,
-      paused: `${name} is paused until ${formatTime(primary.paused_until)} after failures or a limit. Emails go through ${backup.name}.`,
-      last_email: `${name} did not take the last email, so it went through ${backup.name}.`,
-    }[email.backup_reason];
-    return { level, label: "Using the backup", message };
+  if (passed > 0) {
+    const reasons = providers.slice(0, passed).map((provider) => {
+      const name = providerName(provider.name);
+      switch (provider.skipped) {
+        case "daily_share_used":
+          return provider.alert_limit < provider.limit
+            ? `${name} has only the emails left that are kept for access codes, until ${formatTime(provider.resets_at)}.`
+            : `${name}'s daily limit is used up until ${formatTime(provider.resets_at)}.`;
+        case "paused":
+          return `${name} is paused until ${formatTime(provider.paused_until)} after failures or a limit.`;
+        default:
+          return `${name} did not take the last email.`;
+      }
+    });
+    const next = passed < providers.length ? providerName(providers[passed].name) : backup.name;
+    return {
+      level,
+      label: "Using the backup",
+      message: `${reasons.join(" ")} Alerts go through ${next}.`,
+    };
   }
   if (email.alerts_not_sent > 0) {
     return {

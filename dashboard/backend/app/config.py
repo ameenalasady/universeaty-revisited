@@ -33,22 +33,27 @@ TERMS_MODULE_PATH = os.path.join(
 # Static directory for serving React files
 STATIC_DIR = os.path.join(BACKEND_DIR, "static")
 
-# The only settings of the main backend that the dashboard knows, with the backend's
-# defaults (email: config.py, texts: sms_settings.py). None of them is a secret.
+# Settings of the main backend that the dashboard knows, with the backend's defaults
+# (email: config.py, texts: sms_settings.py). None of them is a secret.
 LIMIT_DEFAULTS = {
     "PRIMARY_SMTP_DAILY_LIMIT": Decimal(100),
     "PRIMARY_SMTP_AUTH_RESERVE": Decimal(20),
+    "SECONDARY_SMTP_DAILY_LIMIT": Decimal(100),
+    "SECONDARY_SMTP_AUTH_RESERVE": Decimal(20),
     "SMS_BUDGET_DOLLARS": Decimal(12),
     "SMS_COST_DOLLARS": Decimal("0.02"),
     "SMS_MIN_BALANCE_DOLLARS": Decimal(1),
     "SMS_DAILY_LIMIT_ALL": Decimal(100),
 }
+# The providers that emails go through before Gmail, in order. Not secret either.
+HOST_NAMES = ("PRIMARY_SMTP_HOST", "SECONDARY_SMTP_HOST")
 
 
 def read_limits(path=None):
     """
-    The limits above as set in the main backend's .env. That file has secrets too, so a
-    line is only looked at if it starts with one of these names, and nothing else is kept.
+    The limits and hosts above as set in the main backend's .env, without the hosts that
+    aren't set. That file has secrets too, so a line is only looked at if it starts with
+    one of these names, and nothing else is kept.
     """
     limits = dict(LIMIT_DEFAULTS)
     try:
@@ -56,9 +61,13 @@ def read_limits(path=None):
             for line in f:
                 name, _, value = line.removeprefix("export ").partition("=")
                 name = name.strip()
-                if name not in LIMIT_DEFAULTS:
+                if name not in LIMIT_DEFAULTS and name not in HOST_NAMES:
                     continue
                 value = value.split("#")[0].strip().strip("'\"")
+                if name in HOST_NAMES:
+                    if value:
+                        limits[name] = value
+                    continue
                 try:
                     amount = Decimal(value)
                 except InvalidOperation:

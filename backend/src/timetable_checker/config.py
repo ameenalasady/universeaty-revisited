@@ -2,6 +2,7 @@
 import logging
 import os
 import re
+from dataclasses import dataclass, field
 
 from dotenv import load_dotenv
 
@@ -72,55 +73,87 @@ if EMAIL_REPLY_TO and not _looks_like_email(EMAIL_REPLY_TO):
     )
     EMAIL_REPLY_TO = ""
 
-# Optional primary SMTP provider (e.g. Resend). When it is set up, emails go through
-# it first and the Gmail account above becomes the backup. See backend/EMAIL_SETUP.md.
-_primary_problems: list[str] = []
+
+@dataclass(frozen=True)
+class SmtpSettings:
+    """An SMTP provider to use before the Gmail account."""
+
+    host: str
+    port: int  # 465 uses TLS from the start, any other port STARTTLS
+    username: str
+    password: str = field(repr=False)
+    sender: str
+    daily_limit: int  # Most emails to send through it per UTC day
+    auth_reserve: int  # Part of the daily limit that only access codes may use
 
 
-def _primary_text(name: str) -> str:
-    value = os.environ.get(name, "").strip()
-    if not value:
-        _primary_problems.append(f"{name} is missing")
-    return value
+def _read_smtp_provider(which: str) -> SmtpSettings | None:
+    """
+    Reads for example PRIMARY_SMTP_*, if `which` is "primary". Returns None if it isn't
+    set, or is set but can't be used, which is then added to EMAIL_CONFIG_PROBLEMS.
+    """
+    prefix = f"{which.upper()}_SMTP_"
+    problems: list[str] = []
 
+    def text(name: str) -> str:
+        value = os.environ.get(prefix + name, "").strip()
+        if not value:
+            problems.append(f"{prefix}{name} is missing")
+        return value
 
-def _primary_int(name: str, default: int, minimum: int) -> int:
-    value = os.environ.get(name, "").strip()
-    if not value:
+    def whole_number(name: str, default: int, minimum: int) -> int:
+        value = os.environ.get(prefix + name, "").strip()
+        if not value:
+            return default
+        if value.isdecimal() and int(value) >= minimum:
+            return int(value)
+        problems.append(f"{prefix}{name} is not a whole number of at least {minimum}")
         return default
-    if value.isdecimal() and int(value) >= minimum:
-        return int(value)
-    _primary_problems.append(f"{name} is not a whole number of at least {minimum}")
-    return default
 
-
-PRIMARY_SMTP_HOST = _primary_text("PRIMARY_SMTP_HOST")
-# 465 uses TLS from the start, any other port STARTTLS
-PRIMARY_SMTP_PORT = _primary_int("PRIMARY_SMTP_PORT", 587, 1)
-PRIMARY_SMTP_USERNAME = _primary_text("PRIMARY_SMTP_USERNAME")
-PRIMARY_SMTP_PASSWORD = _primary_text("PRIMARY_SMTP_PASSWORD")
-PRIMARY_SMTP_SENDER = _primary_text("PRIMARY_SMTP_SENDER")
-if PRIMARY_SMTP_SENDER and not _looks_like_email(PRIMARY_SMTP_SENDER):
-    _primary_problems.append("PRIMARY_SMTP_SENDER is not a plain email address")
-# Most emails to send through it per UTC day; the rest go through Gmail
-PRIMARY_SMTP_DAILY_LIMIT = _primary_int("PRIMARY_SMTP_DAILY_LIMIT", 100, 1)
-# Part of the daily limit that only access codes may use
-PRIMARY_SMTP_AUTH_RESERVE = _primary_int("PRIMARY_SMTP_AUTH_RESERVE", 20, 0)
-if PRIMARY_SMTP_AUTH_RESERVE >= PRIMARY_SMTP_DAILY_LIMIT:
-    _primary_problems.append(
-        "PRIMARY_SMTP_AUTH_RESERVE is not below PRIMARY_SMTP_DAILY_LIMIT"
+    settings = SmtpSettings(
+        host=text("HOST"),
+        port=whole_number("PORT", 587, 1),
+        username=text("USERNAME"),
+        password=text("PASSWORD"),
+        sender=text("SENDER"),
+        daily_limit=whole_number("DAILY_LIMIT", 100, 1),
+        auth_reserve=whole_number("AUTH_RESERVE", 20, 0),
     )
+    if settings.sender and not _looks_like_email(settings.sender):
+        problems.append(f"{prefix}SENDER is not a plain email address")
+    if settings.auth_reserve >= settings.daily_limit:
+        problems.append(f"{prefix}AUTH_RESERVE is not below {prefix}DAILY_LIMIT")
 
-PRIMARY_SMTP_ENABLED = not _primary_problems
-if _primary_problems and any(
-    value.strip()
-    for name, value in os.environ.items()
-    if name.startswith("PRIMARY_SMTP_")
-):
-    EMAIL_CONFIG_PROBLEMS.append(
-        "The primary SMTP provider is not set up correctly, so all emails go through "
-        f"Gmail: {'; '.join(_primary_problems)}."
-    )
+    if not problems:
+        return settings
+    if any(
+        value.strip() for name, value in os.environ.items() if name.startswith(prefix)
+    ):
+        EMAIL_CONFIG_PROBLEMS.append(
+            f"The {which} SMTP provider is not set up correctly, so no emails go "
+            f"through it: {'; '.join(problems)}."
+        )
+    return None
+
+
+def _read_smtp_providers() -> list[SmtpSettings]:
+    """
+    Returns the optional SMTP providers (e.g. Resend, then Amazon SES) in the order to
+    try them. The Gmail account above comes after them. See backend/EMAIL_SETUP.md.
+    """
+    primary = _read_smtp_provider("primary")
+    secondary = _read_smtp_provider("secondary")
+    if primary and secondary and primary.host.lower() == secondary.host.lower():
+        # The emails of a day are counted by host, so they would share one count
+        EMAIL_CONFIG_PROBLEMS.append(
+            "SECONDARY_SMTP_HOST is the same as PRIMARY_SMTP_HOST, so no emails go "
+            "through the secondary SMTP provider."
+        )
+        secondary = None
+    return [settings for settings in (primary, secondary) if settings]
+
+
+SMTP_PROVIDERS = _read_smtp_providers()
 
 # API / Service Settings
 ADMIN_API_KEY = os.environ.get("ADMIN_API_KEY")
