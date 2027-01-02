@@ -11,6 +11,11 @@ Seats go fast.
 {% endfor %}
 
 
+{% if support_url %}
+Got the seat? $5 keeps these emails going for a year. Chip in $5:
+{{ support_url }}
+
+{% endif %}
 This watch has ended. Missed the seat? Watch again:
 {{ site_url }}
 

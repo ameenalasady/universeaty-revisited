@@ -22,6 +22,11 @@ Register: {{ course.url }}
 {% endfor %}
 
 
+{% if support_url %}
+Got a seat? $5 keeps these emails going for a year. Chip in $5:
+{{ support_url }}
+
+{% endif %}
 These watches have ended. Missed one? Watch again:
 {{ site_url }}
 
