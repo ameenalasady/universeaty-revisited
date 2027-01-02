@@ -304,7 +304,6 @@ def test_footer(count):
     expected = {
         "Manage watches": "https://universeaty.ca/?view=manage",
         "Stop all alerts": STOP_URL,
-        "Support": "https://ko-fi.com/ameenalasady",
     }
     assert expected.items() <= links(html).items()
     for label, url in expected.items():
@@ -314,6 +313,50 @@ def test_footer(count):
     for body in (html, text):
         assert "Manage watches" in body
         assert not re.search(r"\bstop\b", body, re.IGNORECASE)
+
+
+@pytest.mark.parametrize(
+    ("count", "question"), [(1, "Got the seat?"), (2, "Got a seat?")]
+)
+def test_donation_line(count, question):
+    url = email_utils.SUPPORT_LINK
+    _, html, text = alert(
+        *(opening(section=f"LEC C{n}", **DETAILS) for n in range(count))
+    )
+    line = f"{question} $5 keeps these emails going for a year. Chip in $5"
+    for body in (visible(html), text):
+        assert body.count(line) == 1
+        assert body.count("$5") == 2
+        # After everything about the seats, before the end of the email
+        assert body.rindex("Register") < body.index(line)
+        assert body.rindex(DETAILS["location"]) < body.index(line)
+        assert body.index(line) < body.index("ended. Missed")
+        assert "Support" not in body
+    assert links(html)["Chip in $5"] == url
+    assert html.count(url) == text.count(url) == 1
+    assert f"{line}:\n{url}\n" in text
+    assert "$5" not in preview(html)
+
+
+@pytest.fixture
+def no_support_link():
+    # Templates remember the values that they were loaded with
+    email_utils.jinja_env.cache.clear()
+    with patch.dict(email_utils.jinja_env.globals, support_url=""):
+        yield
+    email_utils.jinja_env.cache.clear()
+
+
+@pytest.mark.parametrize("count", [1, 2])
+def test_no_donation_line_without_a_link(no_support_link, count):
+    _, html, text = alert(*(opening(section=f"LEC C{n}") for n in range(count)))
+    for body in (visible(html), text):
+        assert "$5" not in body
+        assert "Got a" not in body and "Got the" not in body
+        assert "Manage watches" in body
+    assert "Chip in $5" not in links(html)
+    assert all(links(html).values())
+    assert "\n\n\n\n" not in text
 
 
 def test_numbers_that_mean_nothing_to_students_are_left_out():
@@ -336,6 +379,7 @@ def test_access_code_email():
         assert "K7Q-4MX" in body
         assert "15 minutes" in body
         assert "You can ignore this email." in body
+        assert "$5" not in body and "ko-fi" not in body
     with patch.object(email_utils, "AUTH_TOKEN_EXPIRY_MINUTES", 30):
         for body in code_email()[1:]:
             assert "30 minutes" in body

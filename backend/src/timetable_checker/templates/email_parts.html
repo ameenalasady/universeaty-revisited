@@ -9,14 +9,19 @@
 <a class="muted" href="{{ url }}" style="display:inline-block;padding:12px 16px 12px 0;color:#525252;text-decoration:underline">{{ label }}</a>
 {% endmacro %}
 
-{% macro alert_footer(text, again, stop_url) %}
-<tr><td class="line" align="left" style="padding-top:32px;border-bottom:1px solid #e5e5e5;font-size:0;line-height:0">&nbsp;</td></tr>
+{% macro alert_footer(question, text, again, stop_url) %}
+{% if support_url %}
+<tr><td class="muted" align="left" style="padding-top:28px;font-size:15px;line-height:22px;color:#525252">
+<p style="margin:0">{{ question }} $5 keeps these emails going for&nbsp;a&nbsp;year.</p>
+<a class="text" href="{{ support_url }}" style="display:inline-block;padding:11px 16px 11px 0;color:#171717;text-decoration:underline">Chip in $5</a>
+</td></tr>
+{% endif %}
+<tr><td class="line" align="left" style="padding-top:{{ "16px" if support_url else "32px" }};border-bottom:1px solid #e5e5e5;font-size:0;line-height:0">&nbsp;</td></tr>
 <tr><td class="muted" align="left" style="padding-top:20px;font-size:14px;line-height:20px;color:#525252">
 <p style="margin:0 0 4px">{{ text }} <a class="muted" href="{{ site_url }}" style="color:#525252;text-decoration:underline;white-space:nowrap">{{ again }}</a>.</p>
 {{ footer_link(manage_url, "Manage watches") }}
 {% if stop_url %}
 {{ footer_link(stop_url, "Stop all alerts") }}
 {% endif %}
-{{ footer_link(support_url, "Support") }}
 </td></tr>
 {% endmacro %}
