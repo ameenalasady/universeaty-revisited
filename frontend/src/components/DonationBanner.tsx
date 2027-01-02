@@ -1,48 +1,60 @@
-import React from "react";
+import React, { useState } from "react";
+import { X } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { Heart, X } from "lucide-react";
+
+const CLOSED_AT_KEY = "universeaty_donation_banner_dismissed_at";
+const HIDDEN_FOR_MS = 60 * 24 * 60 * 60 * 1000;
+
+const wasClosedRecently = () => {
+  try {
+    return Date.now() - Number(localStorage.getItem(CLOSED_AT_KEY)) < HIDDEN_FOR_MS;
+  } catch (e) {
+    console.warn("Failed to read donation banner state from localStorage:", e);
+    return true; // It would come back every time
+  }
+};
 
 interface DonationBannerProps {
-  onDismiss: () => void;
+  /** Whether the site has already sent this person a seat alert */
+  wasAlerted: boolean;
 }
 
-/**
- * Shared "Support Universeaty" banner.
- * Rendered as a centered stack on mobile and a row on large screens.
- */
-const DonationBanner: React.FC<DonationBannerProps> = ({ onDismiss }) => {
+/** Asks for a donation, at most every 60 days once closed. */
+const DonationBanner: React.FC<DonationBannerProps> = ({ wasAlerted }) => {
+  // Decided once, so that it can't push the page down when the watches are refreshed
+  const [isShown, setIsShown] = useState(() => wasAlerted && !wasClosedRecently());
+  if (!isShown) return null;
+
+  const close = () => {
+    setIsShown(false);
+    try {
+      localStorage.setItem(CLOSED_AT_KEY, Date.now().toString());
+    } catch (e) {
+      console.warn("Failed to save donation banner state to localStorage:", e);
+    }
+  };
+
   return (
-    <div className="relative flex flex-col gap-4 rounded-xl border border-primary/20 bg-primary/5 p-4 animate-in fade-in slide-in-from-top-4 duration-500 sm:p-5 lg:flex-row lg:items-center lg:gap-6 lg:pr-16">
-      <Button
-        variant="ghost"
-        size="icon"
-        className="absolute top-1 right-1 size-11 rounded-full text-muted-foreground hover:bg-primary/10 sm:top-3 sm:right-3 sm:size-9 lg:top-1/2 lg:-translate-y-1/2"
-        onClick={onDismiss}
-        aria-label="Dismiss support banner"
-      >
-        <X />
-      </Button>
-      <div className="flex flex-1 items-start gap-3 sm:gap-4 lg:items-center">
-        <div className="flex size-9 shrink-0 items-center justify-center rounded-full bg-primary/10 text-primary sm:size-11">
-          <Heart className="size-5" />
-        </div>
-        <div>
-          <p className="flex min-h-9 items-center pr-10 text-base leading-tight font-bold text-foreground sm:min-h-0">
-            Support Universeaty
-          </p>
-          <p className="text-sm leading-relaxed text-muted-foreground sm:mt-1 sm:pr-10 lg:pr-0">
-            This project is run out-of-pocket and has processed over 20,000 watch requests. If it
-            helped you get a seat, please consider supporting the development.
-          </p>
-        </div>
+    <div className="flex flex-wrap items-center justify-end gap-y-1 rounded-xl border border-border/50 bg-muted/10 py-2 pr-1 pl-3.5 sm:pr-2 sm:pl-5">
+      <p className="mr-2 flex-[1_1_7.5rem] text-sm text-balance text-muted-foreground">
+        Got a seat? $5 keeps the emails going for a year.
+      </p>
+      <div className="flex items-center sm:gap-1">
+        <Button asChild className="h-11 rounded-lg px-3 sm:h-9 sm:px-4">
+          <a href="https://ko-fi.com/ameenalasady" target="_blank" rel="noopener noreferrer">
+            Chip in $5
+          </a>
+        </Button>
+        <Button
+          variant="ghost"
+          size="icon"
+          className="size-11 rounded-lg text-muted-foreground sm:size-9"
+          onClick={close}
+          aria-label="Close donation message"
+        >
+          <X />
+        </Button>
       </div>
-      <Button
-        className="h-11 w-full rounded-lg font-semibold shadow-md sm:h-10 sm:w-auto sm:self-start sm:max-lg:ml-15 lg:self-center"
-        onClick={() => window.open("https://ko-fi.com/ameenalasady", "_blank")}
-      >
-        <Heart />
-        Support on Ko-fi
-      </Button>
     </div>
   );
 };
