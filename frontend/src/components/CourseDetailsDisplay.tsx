@@ -6,6 +6,7 @@ import {
   useTerms,
   useTermbundle,
   useTextWatchLimit,
+  usePushKey,
 } from "@/hooks/useCourseData";
 import { useCourseSelection } from "@/hooks/useCourseSelection";
 import CourseDetailsSkeleton from "./CourseDetailsSkeleton";
@@ -56,13 +57,15 @@ export const CourseDetailsDisplay: React.FC<CourseDetailsDisplayProps> = ({ onMa
   const { data: terms } = useTerms();
   const { data: termbundle } = useTermbundle();
   const { data: textWatchLimit = 0 } = useTextWatchLimit();
+  const pushKey = usePushKey();
 
   // --- Local UI State ---
   const [watchSection, setWatchSection] = useState<CourseDetailsSection | null>(null);
   const [isWatchDialogOpen, setIsWatchDialogOpen] = useState(false);
   const [isBatchMode, setIsBatchMode] = useState(false);
-  // Decided when the dialog opens, so that the phone field can't come or go while it is open
+  // Decided when the dialog opens, so that nothing in it can come or go while it is open
   const [dialogTexts, setDialogTexts] = useState({ limit: 0, offered: false });
+  const [dialogPushKey, setDialogPushKey] = useState<string | null>(null);
   const [showDonationBanner, setShowDonationBanner] = useState(false);
   const [historyHours, setHistoryHours] = useState(72);
   const [isDescriptionExpanded, setIsDescriptionExpanded] = useState(false);
@@ -133,13 +136,14 @@ export const CourseDetailsDisplay: React.FC<CourseDetailsDisplayProps> = ({ onMa
       // A request for more sections than a number can be on is refused
       const count = section ? 1 : closedSections.length;
       setDialogTexts({ limit: textWatchLimit, offered: count <= textWatchLimit });
+      setDialogPushKey(pushKey);
       setIsWatchDialogOpen(true);
     },
-    [textWatchLimit, closedSections.length]
+    [textWatchLimit, pushKey, closedSections.length]
   );
 
   const handleWatchSubmit = useCallback(
-    (contacts: WatchContacts) => {
+    (contacts: WatchContacts, notifiesDevice: boolean) => {
       if (!selectedTerm || !selectedCourse) {
         toast.error("Missing Information", {
           description: "Cannot submit watch request. Course data is missing.",
@@ -162,6 +166,7 @@ export const CourseDetailsDisplay: React.FC<CourseDetailsDisplayProps> = ({ onMa
           term_id: selectedTerm,
           course_code: selectedCourse,
           section_keys: closedSections.map((s) => s.key),
+          pushKey: notifiesDevice ? dialogPushKey : null,
         };
         addBatchWatchMutation.mutate(payload, {
           onSuccess: (data) => {
@@ -183,6 +188,7 @@ export const CourseDetailsDisplay: React.FC<CourseDetailsDisplayProps> = ({ onMa
           term_id: selectedTerm,
           course_code: selectedCourse,
           section_key: watchSection.key,
+          pushKey: notifiesDevice ? dialogPushKey : null,
         };
         addWatchMutation.mutate(payload, {
           onSuccess: (data) => {
@@ -206,6 +212,7 @@ export const CourseDetailsDisplay: React.FC<CourseDetailsDisplayProps> = ({ onMa
       watchSection,
       isBatchMode,
       closedSections,
+      dialogPushKey,
       addWatchMutation,
       addBatchWatchMutation,
       triggerDonationBanner,
@@ -452,6 +459,7 @@ export const CourseDetailsDisplay: React.FC<CourseDetailsDisplayProps> = ({ onMa
         courseCode={selectedCourse}
         textWatchLimit={dialogTexts.limit}
         offersTexts={dialogTexts.offered}
+        pushKey={dialogPushKey}
         onSubmit={handleWatchSubmit}
         onManage={onManage}
         isPending={isBatchMode ? addBatchWatchMutation.isPending : addWatchMutation.isPending}

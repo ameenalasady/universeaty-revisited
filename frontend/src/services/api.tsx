@@ -8,7 +8,7 @@
  * exposed to the client-side code. This allows configuring the API endpoint
  * differently for development and production environments.
  */
-const API_BASE_URL = import.meta.env.VITE_API_BASE_URL;
+export const API_BASE_URL = import.meta.env.VITE_API_BASE_URL;
 
 /**
  * === Type Definitions ===
@@ -86,7 +86,13 @@ export interface WatchContacts {
   phone?: string;
 }
 
-export interface WatchRequestPayload extends WatchContacts {
+/** What it takes to add a watch, apart from the sections */
+interface WatchPayload extends WatchContacts {
+  /** The device to notify as well. Older backends ignore it. */
+  push?: PushSubscription;
+}
+
+export interface WatchRequestPayload extends WatchPayload {
   term_id: string;
   course_code: string;
   section_key: string;
@@ -97,7 +103,7 @@ export interface WatchResponse {
   // error?: string; // No longer needed here if we throw errors
 }
 
-export interface WatchBatchRequestPayload extends WatchContacts {
+export interface WatchBatchRequestPayload extends WatchPayload {
   term_id: string;
   course_code: string;
   section_keys: string[];
@@ -560,4 +566,48 @@ export const stopTexts = async (): Promise<{ message: string }> => {
     credentials: "include", // Needed to send the HTTPOnly cookie
   });
   return handleResponse<{ message: string }>(response);
+};
+
+// === Browser Notifications ===
+
+/**
+ * The key that browsers need to subscribe to notifications, or null if they are off.
+ * An older backend doesn't have this endpoint.
+ */
+export const getPushKey = async (): Promise<string | null> => {
+  const response = await fetch(`${API_BASE_URL}/push`);
+  if (!response.ok) return null;
+  return (await response.json()).public_key ?? null;
+};
+
+/**
+ * Turns notifications on a device on or off for all of the user's active watches, or only
+ * asks if `enabled` is left out.
+ *
+ * @returns The IDs of the active watches that notify the device now.
+ */
+export const setDeviceWatches = async (
+  subscription: PushSubscription,
+  enabled?: boolean
+): Promise<number[]> => {
+  const response = await fetch(`${API_BASE_URL}/user/push`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ subscription, enabled }),
+    credentials: "include", // Needed to send the HTTPOnly cookie
+  });
+  return (await handleResponse<{ request_ids: number[] }>(response)).request_ids;
+};
+
+/** Moves the notifications of this device to the new subscription its browser made. */
+export const changePushSubscription = async (
+  oldEndpoint: string,
+  subscription: PushSubscription
+): Promise<void> => {
+  const response = await fetch(`${API_BASE_URL}/push/change`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ old_endpoint: oldEndpoint, subscription }),
+  });
+  await handleResponse<{ message: string }>(response);
 };

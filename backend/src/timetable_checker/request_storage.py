@@ -14,6 +14,7 @@ from typing import Any
 from .alert_links import address_id
 from .config import DATABASE_PATH
 from .exceptions import AlreadyPendingError, DatabaseError, PhoneWatchLimitError
+from .web_push import PushDevice
 
 log = logging.getLogger(__name__)
 
@@ -30,6 +31,9 @@ class RequestStorage:
     WATCH_REQUESTS_TABLE = "watch_requests"
     SEAT_SNAPSHOTS_TABLE = "seat_snapshots"
     AUTH_TOKENS_TABLE = "auth_tokens"
+    # Devices that get browser notifications, and the watches they get them for
+    PUSH_DEVICES_TABLE = "push_devices"
+    PUSH_WATCHES_TABLE = "push_watches"
     STATUS_PENDING = "pending"
     STATUS_NOTIFIED = "notified"
     STATUS_ERROR = "error"
@@ -46,6 +50,9 @@ class RequestStorage:
     PHONE_ONLY_PREFIX = "phone:"
     STATUS_PENDING_TEXT = "pending_text"
     IS_PENDING = f"status IN ('{STATUS_PENDING}', '{STATUS_PENDING_TEXT}')"
+
+    # Linking one more device to a watch ends the oldest link
+    MAX_DEVICES_PER_WATCH = 5
 
     def __init__(self, db_path: str = DATABASE_PATH):
         """
@@ -212,6 +219,30 @@ class RequestStorage:
                     f"CREATE INDEX IF NOT EXISTS idx_auth_email ON {self.AUTH_TOKENS_TABLE}(email)"
                 )
 
+                # --- Browser Notification Tables ---
+                # The IDs of devices are never used again: a queued notification
+                # must not go to another device. sent_at is when a watch was notified
+                # on a device, so that this happens only once.
+                cursor.execute(f"""
+                    CREATE TABLE IF NOT EXISTS {self.PUSH_DEVICES_TABLE} (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        endpoint TEXT NOT NULL UNIQUE,
+                        p256dh TEXT NOT NULL,
+                        auth TEXT NOT NULL
+                    )
+                """)
+                cursor.execute(f"""
+                    CREATE TABLE IF NOT EXISTS {self.PUSH_WATCHES_TABLE} (
+                        request_id INTEGER NOT NULL,
+                        device_id INTEGER NOT NULL,
+                        sent_at TIMESTAMP,
+                        PRIMARY KEY (request_id, device_id)
+                    )
+                """)
+                cursor.execute(
+                    f"CREATE INDEX IF NOT EXISTS idx_push_watches_device ON {self.PUSH_WATCHES_TABLE}(device_id)"
+                )
+
                 conn.commit()
                 log.info("Database schema checked/initialized successfully.")
             except sqlite3.Error as e:
@@ -291,6 +322,91 @@ class RequestStorage:
         } - {(term_id, section_key)}
         return len(others) < limit
 
+    # --- Devices with browser notifications ---
+
+    @classmethod
+    def save_device(cls, cursor: sqlite3.Cursor, device: PushDevice) -> int:
+        """Adds a device, or updates the keys of a known one. Returns its ID."""
+        # Without the ON CONFLICT form of INSERT, which would use up an ID each time
+        cursor.execute(
+            f"UPDATE {cls.PUSH_DEVICES_TABLE} SET p256dh = ?, auth = ? WHERE endpoint = ?",
+            (device.p256dh, device.auth, device.endpoint),
+        )
+        if not cursor.rowcount:
+            cursor.execute(
+                f"INSERT INTO {cls.PUSH_DEVICES_TABLE} (endpoint, p256dh, auth) VALUES (?, ?, ?)",
+                (device.endpoint, device.p256dh, device.auth),
+            )
+            return cursor.lastrowid
+        [device_id] = cursor.execute(
+            f"SELECT id FROM {cls.PUSH_DEVICES_TABLE} WHERE endpoint = ?",
+            (device.endpoint,),
+        ).fetchone()
+        return device_id
+
+    @classmethod
+    def link_device(
+        cls, cursor: sqlite3.Cursor, device: PushDevice, request_ids: list[int]
+    ):
+        """
+        Notifies a device about these watches. Links that it has already stay as they
+        are. The caller has to make sure that the person may do that.
+        """
+        if not request_ids:
+            return
+        device_id = cls.save_device(cursor, device)
+        for request_id in request_ids:
+            cursor.execute(
+                f"INSERT OR IGNORE INTO {cls.PUSH_WATCHES_TABLE} (request_id, device_id) VALUES (?, ?)",
+                (request_id, device_id),
+            )
+            cls.unlink_devices(
+                cursor,
+                f"request_id = ? AND device_id NOT IN (SELECT device_id FROM {cls.PUSH_WATCHES_TABLE} WHERE request_id = ? ORDER BY rowid DESC LIMIT ?)",
+                (request_id, request_id, cls.MAX_DEVICES_PER_WATCH),
+            )
+
+    @classmethod
+    def unlink_devices(cls, cursor: sqlite3.Cursor, condition: str, params: tuple = ()):
+        """
+        Ends the notifications that match an SQL condition on the links, and deletes the
+        devices that are left without any.
+        """
+        cursor.execute("PRAGMA secure_delete = ON")  # overwrites the endpoints
+        cursor.execute(
+            f"DELETE FROM {cls.PUSH_WATCHES_TABLE} WHERE {condition}", params
+        )
+        cursor.execute(
+            f"DELETE FROM {cls.PUSH_DEVICES_TABLE} WHERE id NOT IN (SELECT device_id FROM {cls.PUSH_WATCHES_TABLE})"
+        )
+
+    def _notify_pending_watch(
+        self, cursor: sqlite3.Cursor, request_id: int, device: PushDevice
+    ) -> bool | None:
+        """
+        What asking for a pending watch again does for the device it is asked on. If the
+        watch notified it already, and is only still pending for its email, the next
+        opening does so again (True). If it is going to, nothing changes (False).
+
+        Any other device is left out (None): the address was only typed in, and that
+        must not give access to the watches it has. Signed in, people can add a device
+        on the Manage page.
+        """
+        link = cursor.execute(
+            f"SELECT sent_at, device_id FROM {self.PUSH_WATCHES_TABLE} JOIN {self.PUSH_DEVICES_TABLE} AS device ON device.id = device_id WHERE request_id = ? AND endpoint = ?",
+            (request_id, device.endpoint),
+        ).fetchone()
+        if not link:
+            return None
+        self.save_device(cursor, device)
+        cursor.execute(
+            f"UPDATE {self.PUSH_WATCHES_TABLE} SET sent_at = NULL WHERE request_id = ? AND device_id = ?",
+            (request_id, link["device_id"]),
+        )
+        return link["sent_at"] is not None
+
+    # --- Adding watches ---
+
     def _save_watch(
         self,
         cursor: sqlite3.Cursor,
@@ -303,6 +419,7 @@ class RequestStorage:
         phone_limit: int | None,
         finished_term_ids: Collection[str],
         bulk: bool = False,
+        device: PushDevice | None = None,
     ) -> tuple[str, int, bool]:
         """
         Adds one watch, or makes an earlier one for the same address active again.
@@ -311,6 +428,9 @@ class RequestStorage:
         nobody has shown that the address or the number is theirs. If the number is on
         phone_limit watches already, this one is by email only, or refused if it is part
         of a bulk request.
+
+        A new or reactivated watch notifies the given device, and only that one. See
+        _notify_pending_watch for a pending one.
 
         Returns a message, the request ID, and whether anything changed.
         """
@@ -351,6 +471,8 @@ class RequestStorage:
                 ),
             )
             request_id = cursor.lastrowid
+            if device:
+                self.link_device(cursor, device, [request_id])
             return (
                 f"Successfully added new watch request (ID: {request_id}) for {section}.{note}",
                 request_id,
@@ -365,18 +487,33 @@ class RequestStorage:
                 f"UPDATE {self.WATCH_REQUESTS_TABLE} SET status = ?, notified_at = NULL, phone = ?, phone_agreed_at = ?, texted_at = NULL, notify_fail_count = 0, last_notify_attempt_at = NULL WHERE id = ?",
                 (self.STATUS_PENDING, phone, agreed_at, request_id),
             )
+            # Someone else may have added it with this address
+            self.unlink_devices(cursor, "request_id = ?", (request_id,))
+            if device:
+                self.link_device(cursor, device, [request_id])
             return (
                 f"Successfully reactivated your previous watch request (ID: {request_id}) for {section}.{note}",
                 request_id,
                 True,
             )
+        notifies_again = False
+        if device:
+            notifies_again = self._notify_pending_watch(cursor, request_id, device)
+            if notifies_again is None:
+                note += " To notify this device, use the Manage page."
         if phone and not existing["phone"]:
             cursor.execute(
                 f"UPDATE {self.WATCH_REQUESTS_TABLE} SET phone = ?, phone_agreed_at = ?, texted_at = NULL WHERE id = ?",
                 (phone, agreed_at, request_id),
             )
             return (
-                f"Your watch request (ID: {request_id}) for {section} now sends texts too.",
+                f"Your watch request (ID: {request_id}) for {section} now sends texts too.{note}",
+                request_id,
+                True,
+            )
+        if notifies_again:
+            return (
+                f"Your watch request (ID: {request_id}) for {section} notifies this device again.{note}",
                 request_id,
                 True,
             )
@@ -396,6 +533,7 @@ class RequestStorage:
         phone_limit: int | None,
         finished_term_ids: Collection[str],
         bulk: bool = False,
+        device: PushDevice | None = None,
     ) -> list[tuple[str, int, bool]]:
         """
         Calls _save_watch for each section, in one transaction. If one of them is refused,
@@ -420,6 +558,7 @@ class RequestStorage:
                         phone_limit,
                         finished_term_ids,
                         bulk,
+                        device,
                     )
                     for section in sections
                 ]
@@ -445,6 +584,7 @@ class RequestStorage:
         phone: str | None = None,
         phone_limit: int | None = None,
         finished_term_ids: Collection[str] = frozenset(),
+        device: PushDevice | None = None,
     ) -> tuple[str, int]:
         """
         Adds a new watch request or reactivates an existing one in storage.
@@ -459,6 +599,7 @@ class RequestStorage:
             phone: The number to text, or None to only email them.
             phone_limit: How many pending watches can have the same number.
             finished_term_ids: Terms whose watches don't count towards that.
+            device: The device that the watch is added on, to notify it too.
 
         Returns:
             A tuple: (str message, int request_id) on success.
@@ -476,6 +617,7 @@ class RequestStorage:
             [section],
             phone_limit,
             finished_term_ids,
+            device=device,
         )
         if not changed:
             raise AlreadyPendingError(course_code, section_display, request_id, message)
@@ -490,6 +632,7 @@ class RequestStorage:
         phone: str | None = None,
         phone_limit: int | None = None,
         finished_term_ids: Collection[str] = frozenset(),
+        device: PushDevice | None = None,
     ) -> tuple[list[str], list[int]]:
         """
         Adds or reactivates multiple watch requests in a single transaction.
@@ -502,6 +645,7 @@ class RequestStorage:
             phone: The number to text, or None to only email them.
             phone_limit: How many pending watches can have the same number.
             finished_term_ids: Terms whose watches don't count towards that.
+            device: The device that the watches are added on, to notify it too.
 
         Returns:
             Tuple containing:
@@ -521,6 +665,7 @@ class RequestStorage:
             phone_limit,
             finished_term_ids,
             bulk=True,
+            device=device,
         )
         return (
             [message for message, _, _ in results],
@@ -1425,8 +1570,11 @@ class RequestStorage:
                     f"UPDATE {self.WATCH_REQUESTS_TABLE} SET status = ?, phone = NULL, phone_agreed_at = NULL WHERE id = ? AND email = ?",
                     (self.STATUS_CANCELLED, request_id, email.lower()),
                 )
+                is_cancelled = cursor.rowcount > 0
+                if is_cancelled:
+                    self.unlink_devices(cursor, "request_id = ?", (request_id,))
                 conn.commit()
-                return cursor.rowcount > 0
+                return is_cancelled
             except sqlite3.Error as e:
                 log.error(f"Storage: Error cancelling request {request_id}: {e}")
                 return False
@@ -1463,7 +1611,8 @@ class RequestStorage:
     def stop_pending_watches(self, is_match: Callable[[str], bool]) -> int:
         """
         Cancels every pending watch whose email address satisfies is_match.
-        Watches that were already notified, cancelled or in error are left as they are.
+        Watches that were already notified, cancelled or in error are left as they are,
+        but notifications that are still on their way are stopped for them too.
 
         Returns:
             The number of watches cancelled.
@@ -1477,7 +1626,7 @@ class RequestStorage:
                 conn = sqlite3.connect(self.db_path, check_same_thread=False)
                 cursor = conn.cursor()
                 cursor.execute(
-                    f"SELECT DISTINCT email FROM {self.WATCH_REQUESTS_TABLE} WHERE status = ?",
+                    f"SELECT DISTINCT email FROM {self.WATCH_REQUESTS_TABLE} WHERE status = ? OR id IN (SELECT request_id FROM {self.PUSH_WATCHES_TABLE})",
                     (self.STATUS_PENDING,),
                 )
                 # More than one only if an address was stored with different capitals
@@ -1489,6 +1638,11 @@ class RequestStorage:
                         (self.STATUS_CANCELLED, email, self.STATUS_PENDING),
                     )
                     stopped += cursor.rowcount
+                    self.unlink_devices(
+                        cursor,
+                        f"request_id IN (SELECT id FROM {self.WATCH_REQUESTS_TABLE} WHERE email = ?)",
+                        (email,),
+                    )
                 conn.commit()
                 return stopped
             except sqlite3.Error as e:

@@ -4,11 +4,12 @@ import {
   getUserWatches,
   cancelUserWatch,
   UserWatch,
-  addWatchRequest,
   getAuthStatus,
   stopTexts,
+  setDeviceWatches,
 } from "../services/api";
-import { useTerms } from "../hooks/useCourseData";
+import { useAddWatchRequest, usePushKey, useTerms } from "../hooks/useCourseData";
+import { findSubscription, getSubscription, isPushWanted } from "../lib/push";
 import { toast } from "sonner";
 import { Button } from "../components/ui/button";
 import { Loader2, Trash2, Search, Filter, History, RefreshCw } from "lucide-react";
@@ -22,6 +23,7 @@ import {
   SelectValue,
 } from "../components/ui/select";
 import DonationBanner from "./DonationBanner";
+import NotifyDevice from "./NotifyDevice";
 
 export const WatchDashboard: React.FC = () => {
   const queryClient = useQueryClient();
@@ -80,14 +82,47 @@ export const WatchDashboard: React.FC = () => {
     },
   });
 
-  const watchAgainMutation = useMutation({
-    mutationFn: addWatchRequest,
-    onSuccess: () => {
-      toast.success("Watch request restarted successfully");
-      queryClient.invalidateQueries({ queryKey: ["userWatches"] });
+  const pushKey = usePushKey();
+  const watchAgainMutation = useAddWatchRequest();
+  const watchAgain = (w: UserWatch) =>
+    watchAgainMutation.mutate(
+      {
+        email: authData?.email || "",
+        term_id: w.term_id,
+        course_code: w.course_code,
+        section_key: w.section_key,
+        pushKey: isPushWanted() ? pushKey : null,
+      },
+      {
+        onSuccess: () => {
+          toast.success("Watch request restarted successfully");
+          queryClient.invalidateQueries({ queryKey: ["userWatches"] });
+          queryClient.invalidateQueries({ queryKey: ["deviceWatches"] });
+        },
+        onError: (error: Error) => {
+          toast.error(error.message || "Failed to restart watch request");
+        },
+      }
+    );
+
+  /** The active watches that notify this device */
+  const deviceWatchesKey = ["deviceWatches", authData?.email];
+  const { data: deviceWatches, isPending: isLoadingDevice } = useQuery<number[]>({
+    queryKey: deviceWatchesKey,
+    queryFn: async () => {
+      const subscription = await findSubscription();
+      return subscription ? setDeviceWatches(subscription) : [];
     },
+    enabled: !!pushKey && !!authData?.email,
+    retry: false,
+  });
+
+  const notifyDeviceMutation = useMutation({
+    mutationFn: async ({ key, isOn }: { key: string; isOn: boolean }) =>
+      setDeviceWatches(await getSubscription(key), isOn),
+    onSuccess: (ids) => queryClient.setQueryData(deviceWatchesKey, ids),
     onError: (error: Error) => {
-      toast.error(error.message || "Failed to restart watch request");
+      toast.error(error.message || "Failed to change notifications");
     },
   });
 
@@ -128,6 +163,11 @@ export const WatchDashboard: React.FC = () => {
     (w) => w.status === "cancelled" && !isOldTerm(w.term_id)
   );
   const oldTermWatches = filteredWatches.filter((w) => isOldTerm(w.term_id));
+
+  const pendingWatches = (watches ?? []).filter(
+    (w) => w.status === "pending" && !isOldTerm(w.term_id)
+  );
+  const notifyingCount = pendingWatches.filter((w) => deviceWatches?.includes(w.id)).length;
 
   if (isLoading) {
     return (
@@ -233,14 +273,7 @@ export const WatchDashboard: React.FC = () => {
                   variant="ghost"
                   size="icon"
                   className="size-11 rounded-lg text-muted-foreground hover:bg-primary/10 hover:text-primary sm:size-9"
-                  onClick={() =>
-                    watchAgainMutation.mutate({
-                      email: authData?.email || "",
-                      term_id: w.term_id,
-                      course_code: w.course_code,
-                      section_key: w.section_key,
-                    })
-                  }
+                  onClick={() => watchAgain(w)}
                   disabled={watchAgainMutation.isPending || !authData?.email}
                   title="Watch Again"
                 >
@@ -357,12 +390,25 @@ export const WatchDashboard: React.FC = () => {
         <div className="space-y-6 sm:space-y-8">
           {activeWatches.length > 0 && (
             <section className="flex flex-col gap-3 sm:gap-4">
-              <h3 className="flex items-center gap-2.5 text-base font-semibold tracking-tight sm:text-lg">
-                Active Watches
-                <span className="rounded-md bg-muted/40 px-2 py-0.5 text-xs font-medium text-muted-foreground">
-                  {activeWatches.length}
-                </span>
-              </h3>
+              <div className="flex flex-wrap items-center justify-between gap-x-4">
+                <h3 className="flex items-center gap-2.5 text-base font-semibold tracking-tight sm:text-lg">
+                  Active Watches
+                  <span className="rounded-md bg-muted/40 px-2 py-0.5 text-xs font-medium text-muted-foreground">
+                    {activeWatches.length}
+                  </span>
+                </h3>
+                {pushKey && pendingWatches.length > 0 && (
+                  <NotifyDevice
+                    publicKey={pushKey}
+                    checked={
+                      notifyingCount === pendingWatches.length || (notifyingCount > 0 && "mixed")
+                    }
+                    onChange={(isOn) => notifyDeviceMutation.mutate({ key: pushKey, isOn })}
+                    disabled={isLoadingDevice || notifyDeviceMutation.isPending}
+                    className="-my-2"
+                  />
+                )}
+              </div>
               <div className="space-y-3">{activeWatches.map(renderWatch)}</div>
             </section>
           )}

@@ -27,9 +27,10 @@ The process is designed to be simple and intuitive. Universeaty acts as your per
 *   **Batch Course Watching:** Interested in an entire course? Watch all closed sections (lectures, labs, tutorials) with a single click.
 *   **Combined Alerts:** Sections that open at the same time arrive in one email, and every alert has a link to stop them all without logging in.
 *   **Optional Text Alerts:** When they are available, you can enter a Canadian mobile number when you watch a section, to get a text as well as the email.
+*   **Browser Notifications:** Phones and computers can show a notification as well, also while the site is closed. On an iPhone or iPad, add the site to the Home Screen first.
 *   **Smart Search & Filters:** Quickly navigate through hundreds of courses with a responsive search interface and term-based filtering.
 *   **Mobile-First Design:** A fully responsive UI polished for both desktop and mobile devices, allowing you to monitor courses on the go.
-*   **Privacy-Conscious:** Your email address is used only for seat alerts and sign-in emails, which are delivered through email providers such as Gmail. If you enter a phone number for text alerts, it is used only for those, which are sent through Twilio. It is deleted from our database soon after the alert, or when you cancel the watch or stop the texts, and only a coded form stays to count texts per number. Neither is ever sold or used for marketing.
+*   **Privacy-Conscious:** Your email address is used only for seat alerts and sign-in emails, which are delivered through email providers such as Gmail. If you enter a phone number for text alerts, it is used only for those, which are sent through Twilio. It is deleted from our database soon after the alert, or when you cancel the watch or stop the texts, and only a coded form stays to count texts per number. If you turn on notifications, the address your browser gives us for them is used only for those, and is deleted soon after the alert, or when you cancel the watch or turn them off. None of these is ever sold or used for marketing.
 
 ## Important — MyTimetable login
 
@@ -63,6 +64,8 @@ A high-performance Flask API designed for reliability and scale.
 Emails are sent through a Gmail account by default. To send them from your own domain with a free SMTP provider, and keep Gmail as the backup, see [backend/EMAIL_SETUP.md](backend/EMAIL_SETUP.md).
 
 Text alerts are off by default. To send them from a fixed amount of Twilio credit, see [backend/SMS_SETUP.md](backend/SMS_SETUP.md).
+
+Browser notifications are off by default. One command turns them on, see [backend/PUSH_SETUP.md](backend/PUSH_SETUP.md).
 
 #### CI/CD & Code Quality
 

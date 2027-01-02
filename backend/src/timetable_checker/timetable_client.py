@@ -50,6 +50,7 @@ from .exceptions import (
     TermNotFoundError,
 )
 from .phone_numbers import describe_contacts
+from .push_alerts import PushAlerts, PushBatch
 from .request_storage import RequestStorage
 from .sms_alerts import SmsAlerts
 from .terms import is_term_finished
@@ -59,6 +60,7 @@ from .timetable_fetcher import (
     TermInfo,
     TimetableFetcher,
 )
+from .web_push import PushDevice
 
 log = logging.getLogger(__name__)
 
@@ -230,6 +232,7 @@ class McMasterTimetableClient:
         self.fetcher = TimetableFetcher(base_url=self.base_url)
         self.storage = RequestStorage(db_path=self.db_path)
         self.sms = SmsAlerts(db_path=self.db_path)
+        self.push = PushAlerts(db_path=self.db_path)
 
         # Internal data caches (managed by this orchestrator)
         self.terms: list[TermInfo] = []
@@ -407,6 +410,7 @@ class McMasterTimetableClient:
         course_code: str,
         section_key: str,
         phone: str | None = None,
+        device: PushDevice | None = None,
     ) -> tuple[str, int]:
         """
         Validates and adds/updates a request to watch a specific course section.
@@ -420,6 +424,7 @@ class McMasterTimetableClient:
             course_code: The course code (e.g., "COMPSCI 1JC3").
             section_key: The unique identifier for the specific section (e.g., "LEC_12345_C01").
             phone: A number to text too, as normalize_canadian_number returns it.
+            device: The device that the watch is added on, to notify it too.
 
         Returns:
             A tuple: (str message, int request_id) indicating successful outcome.
@@ -537,6 +542,7 @@ class McMasterTimetableClient:
                 phone=phone,
                 phone_limit=self.sms.watch_limit,
                 finished_term_ids=self._finished_term_ids(),
+                device=device,
             )
             log.info(
                 f"Request processed successfully by storage. Message: '{success_message}', ID: {request_id}"
@@ -566,6 +572,7 @@ class McMasterTimetableClient:
         course_code: str,
         section_keys: list[str],
         phone: str | None = None,
+        device: PushDevice | None = None,
     ) -> tuple[list[str], list[int]]:
         """
         Validates and adds/updates multiple watch requests for a course.
@@ -654,6 +661,7 @@ class McMasterTimetableClient:
             phone=phone,
             phone_limit=self.sms.watch_limit,
             finished_term_ids=self._finished_term_ids(),
+            device=device,
         )
 
     def _check_watched_courses(self):
@@ -769,9 +777,11 @@ class McMasterTimetableClient:
         fetched_groups = failed_groups = failed_in_a_row = covered_courses = 0
 
         alerts = _AlertBatch(requests_by_group, self._queue_alert, self.sms.alert)
+        pushes = PushBatch(requests_by_group, self.push.waiting(), self.push.alert)
         # closing() queues the remaining alerts even if something below raises
         with (
             contextlib.closing(alerts),
+            contextlib.closing(pushes),
             concurrent.futures.ThreadPoolExecutor(
                 max_workers=1, thread_name_prefix="DetailFetcher"
             ) as executor,
@@ -786,6 +796,7 @@ class McMasterTimetableClient:
 
                 # Don't make finished alerts wait for this group's fetch
                 alerts.send_ready(group_index)
+                pushes.send_ready(group_index)
 
                 group_details: dict[str, dict[str, list[SectionInfo]]] = {}
                 fetch_successful = False
@@ -877,7 +888,6 @@ class McMasterTimetableClient:
 
                     course_code = req["course_code"]
                     section_key = req["section_key"]
-                    section_display = req["section_display"]
                     email, phone = req["email"], req["phone"]
 
                     # CHECK 2: Course in details?
@@ -912,6 +922,15 @@ class McMasterTimetableClient:
 
                     # CHECK 4: Seats open?
                     if current_open_seats > 0:
+                        # Before anything that can hold back the email
+                        if pushes.wants(req_id):
+                            try:
+                                pushes.add(self._describe_opening(req, matched_section))
+                            except Exception:
+                                log.exception(
+                                    f"Error preparing notification for ID {req_id}"
+                                )
+
                         fail_count = req.get("notify_fail_count") or 0
                         last_attempt_str = req.get("last_notify_attempt_at")
 
@@ -964,25 +983,7 @@ class McMasterTimetableClient:
                             alerts.add(
                                 email,
                                 phone,
-                                {
-                                    "request_id": req_id,
-                                    "course_code": course_code,
-                                    "term_id": term_id,
-                                    "term_name": current_cached_terms_map[term_id].get(
-                                        "name", f"Term ID {term_id}"
-                                    ),
-                                    "section_display": section_display,
-                                    "section_key": section_key,
-                                    "open_seats": current_open_seats,
-                                    "teacher": matched_section.get("teacher"),
-                                    "schedule": _format_timeblocks_for_email(
-                                        matched_section.get("timeblocks")
-                                    ),
-                                    "location": matched_section.get("location"),
-                                    "is_online": bool(
-                                        matched_section.get("attrs", {}).get("ONLN")
-                                    ),
-                                },
+                                self._describe_opening(req, matched_section),
                             )
                         except Exception:
                             log.exception(f"Error preparing alert for ID {req_id}")
@@ -1036,6 +1037,29 @@ class McMasterTimetableClient:
             f"{covered_courses} of {sum(len(codes) for _, codes in groups)} courses "
             f"covered in {fetch_duration:.1f}s."
         )
+
+    def _describe_opening(
+        self, request: dict[str, Any], section: SectionInfo
+    ) -> dict[str, Any]:
+        """What the alerts say about a watched section that has seats."""
+        term_id = request["term_id"]
+        term_name = next(
+            (t["name"] for t in self.get_terms() if t["id"] == term_id),
+            f"Term ID {term_id}",
+        )
+        return {
+            "request_id": request["id"],
+            "course_code": request["course_code"],
+            "term_id": term_id,
+            "term_name": term_name,
+            "section_display": request["section_display"],
+            "section_key": request["section_key"],
+            "open_seats": section["open_seats"],
+            "teacher": section.get("teacher"),
+            "schedule": _format_timeblocks_for_email(section.get("timeblocks")),
+            "location": section.get("location"),
+            "is_online": bool(section.get("attrs", {}).get("ONLN")),
+        }
 
     def _can_text(self, phone: str) -> bool:
         """Whether a text can go out now without an email. Never raises."""
@@ -1149,6 +1173,7 @@ class McMasterTimetableClient:
             self._worker_threads.append(t)
         log.info(f"Started {self.num_worker_threads} background email worker threads.")
         self.sms.start()
+        self.push.start()
         # --- Notification worker threads ---
 
     def _term_course_update_loop(self, interval: int, double_check_delay_s: int):
@@ -1630,5 +1655,6 @@ class McMasterTimetableClient:
             if t.is_alive():
                 t.join(timeout=10)
         self.sms.stop()
+        self.push.stop()
 
         log.info("Client shutdown complete.")
