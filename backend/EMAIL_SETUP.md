@@ -29,7 +29,7 @@ Keep `EMAIL_SENDER` and `PASSWORD` set. The backup needs them, and the API turns
 - If the provider can't be reached, or refuses the login, sender or message, the same email goes through Gmail straight away. Only a reply that is clearly about the recipient's address counts as a bad recipient, which ends the watch.
 - If the connection drops after the message was handed over but before the provider confirmed it, the email is also sent through Gmail. It may then arrive twice, which is better than a lost alert.
 - After repeated failures a provider is paused for a few minutes (`SMTP_CIRCUIT_FAILURE_THRESHOLD`, `SMTP_CIRCUIT_COOLDOWN_SECONDS`). The other one keeps working.
-- If Gmail's own sending limit is reached and nothing else can send, watches stay active and Gmail is tried again every 15 minutes.
+- If Gmail's own sending limit is reached and nothing else can send, watches stay active and Gmail is tried again every 15 minutes. Meanwhile the website shows a notice. It goes away when Gmail accepts an email or the primary provider has room for alerts again, and it survives a restart.
 
 ## Setting up Resend
 

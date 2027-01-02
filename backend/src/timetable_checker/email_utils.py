@@ -41,7 +41,7 @@ from .config import (
     TEMPLATE_DIR,
     UNIVERSEATY_URL,
 )
-from .email_quota import DailyQuota
+from .email_quota import DailyQuota, LimitRefusal
 from .exceptions import EmailRecipientInvalidError
 from .terms import TORONTO
 
@@ -143,6 +143,7 @@ class _RateLimiter:
 class _CircuitBreaker:
     def __init__(self, provider_name: str):
         self._provider_name = provider_name
+        self.limit_refusal = LimitRefusal(provider_name, DATABASE_PATH)
         self._lock = threading.Lock()
         self._consecutive_failures = 0
         self._open_until = 0.0
@@ -165,6 +166,7 @@ class _CircuitBreaker:
             f"The sending limit of {self._provider_name} is reached. Pausing its sends "
             f"for {SENDING_LIMIT_PAUSE_SECONDS}s."
         )
+        self.limit_refusal.record()
 
     def record_success(self):
         with self._lock:
@@ -176,6 +178,7 @@ class _CircuitBreaker:
             self._consecutive_failures = 0
             self._open_until = 0.0
             self._limited_until = 0.0
+        self.limit_refusal.clear()
 
     def record_failure(self):
         with self._lock:
@@ -278,6 +281,28 @@ def is_sending_limit_reached() -> bool:
     use up one of the request's attempts.
     """
     return _providers[-1].circuit.is_limited() and is_smtp_circuit_open()
+
+
+def are_alerts_paused() -> bool:
+    """
+    Returns True if seat alerts can't be sent because every provider is at its sending
+    limit, for the notice on the website. Unlike is_sending_limit_reached(), this stays
+    True when the pause after a refusal ends, until Gmail accepts an email or the primary
+    provider has room for alerts again. Other failures don't count, as they aren't a
+    limit. Never contacts a provider.
+    """
+    has_primary = len(_providers) > 1
+    return all(
+        provider.circuit.limit_refusal.still_counts(
+            SENDING_LIMIT_PAUSE_SECONDS, resets_daily=has_primary
+        )
+        or (
+            provider.quota is not None
+            and not provider.quota.has_room(PRIMARY_SMTP_AUTH_RESERVE)
+        )
+        # Gmail first: normally it has no refusal, which settles it
+        for provider in reversed(_providers)
+    )
 
 
 # --- Daily Send Cap Warning ---
