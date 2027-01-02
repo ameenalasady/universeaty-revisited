@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect } from "react";
+import React, { useState, useMemo } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   getUserWatches,
@@ -29,29 +29,6 @@ export const WatchDashboard: React.FC = () => {
   const queryClient = useQueryClient();
   const [searchQuery, setSearchQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
-  const [showBanner, setShowBanner] = useState(false);
-
-  useEffect(() => {
-    try {
-      const dismissedAt = localStorage.getItem("universeaty_donation_banner_dismissed_at");
-      const now = Date.now();
-      // Show banner if never dismissed or dismissed more than 7 days ago
-      if (!dismissedAt || now - parseInt(dismissedAt) > 7 * 24 * 60 * 60 * 1000) {
-        setShowBanner(true);
-      }
-    } catch (e) {
-      console.warn("Failed to access localStorage for donation banner", e);
-    }
-  }, []);
-
-  const handleDismissBanner = () => {
-    setShowBanner(false);
-    try {
-      localStorage.setItem("universeaty_donation_banner_dismissed_at", Date.now().toString());
-    } catch (e) {
-      console.warn("Failed to set localStorage for donation banner", e);
-    }
-  };
 
   const { data: terms } = useTerms();
 
@@ -312,9 +289,8 @@ export const WatchDashboard: React.FC = () => {
 
   return (
     <div className="space-y-5 sm:space-y-6">
-      {showBanner && watches && watches.length > 0 && (
-        <DonationBanner onDismiss={handleDismissBanner} />
-      )}
+      {/* An alerted watch that is cancelled keeps this date, but not its status */}
+      <DonationBanner wasAlerted={!!watches?.some((w) => w.notified_at)} />
 
       {watches?.some((w) => w.phone_digits) && (
         <div className="flex flex-col gap-3 rounded-xl border border-border/50 bg-muted/10 p-4 sm:flex-row sm:items-center sm:justify-between sm:gap-6 sm:p-5">

@@ -35,7 +35,6 @@ import { cn } from "@/lib/utils";
 import { CourseDetailsSection, CourseOffering, ApiError, WatchContacts } from "@/services/api";
 import { toast } from "sonner";
 import CourseDetailsEmptyState from "./CourseDetailsEmptyState";
-import DonationBanner from "./DonationBanner";
 
 interface CourseDetailsDisplayProps {
   /** Opens the Manage page in place of this one */
@@ -66,7 +65,6 @@ export const CourseDetailsDisplay: React.FC<CourseDetailsDisplayProps> = ({ onMa
   // Decided when the dialog opens, so that nothing in it can come or go while it is open
   const [dialogTexts, setDialogTexts] = useState({ limit: 0, offered: false });
   const [dialogPushKey, setDialogPushKey] = useState<string | null>(null);
-  const [showDonationBanner, setShowDonationBanner] = useState(false);
   const [historyHours, setHistoryHours] = useState(72);
   const [isDescriptionExpanded, setIsDescriptionExpanded] = useState(false);
 
@@ -74,24 +72,6 @@ export const CourseDetailsDisplay: React.FC<CourseDetailsDisplayProps> = ({ onMa
   useEffect(() => {
     setIsDescriptionExpanded(false);
   }, [selectedCourse]);
-
-  // --- Donation Banner Logic ---
-  const triggerDonationBanner = useCallback(() => {
-    try {
-      const lastShown = localStorage.getItem("universeaty_donation_banner_shown_at");
-      const now = Date.now();
-      if (!lastShown || now - parseInt(lastShown) > 24 * 60 * 60 * 1000) {
-        setShowDonationBanner(true);
-        localStorage.setItem("universeaty_donation_banner_shown_at", now.toString());
-      }
-    } catch (e) {
-      console.warn("Failed to read/write donation banner state from localStorage:", e);
-    }
-  }, []);
-
-  const dismissDonationBanner = useCallback(() => {
-    setShowDonationBanner(false);
-  }, []);
 
   // --- Mutation Hooks ---
   const addWatchMutation = useAddWatchRequest();
@@ -172,7 +152,6 @@ export const CourseDetailsDisplay: React.FC<CourseDetailsDisplayProps> = ({ onMa
           onSuccess: (data) => {
             toast.success(data.message || "Batch watch request submitted successfully!");
             setIsWatchDialogOpen(false);
-            triggerDonationBanner();
           },
           onError: (err: Error | ApiError) => {
             let errorMessage = "Failed to submit batch watch request.";
@@ -195,7 +174,6 @@ export const CourseDetailsDisplay: React.FC<CourseDetailsDisplayProps> = ({ onMa
             toast.success(data.message || "Watch request submitted successfully!");
             setIsWatchDialogOpen(false);
             setWatchSection(null);
-            triggerDonationBanner();
           },
           onError: (err: Error | ApiError) => {
             let errorMessage = "Failed to submit watch request.";
@@ -215,7 +193,6 @@ export const CourseDetailsDisplay: React.FC<CourseDetailsDisplayProps> = ({ onMa
       dialogPushKey,
       addWatchMutation,
       addBatchWatchMutation,
-      triggerDonationBanner,
     ]
   );
 
@@ -282,9 +259,6 @@ export const CourseDetailsDisplay: React.FC<CourseDetailsDisplayProps> = ({ onMa
 
   return (
     <>
-      {/* Donation Banner */}
-      {showDonationBanner && <DonationBanner onDismiss={dismissDonationBanner} />}
-
       <Card className="flex flex-col gap-0 overflow-hidden border-border/50 bg-card/40 py-0 shadow-sm backdrop-blur-sm sm:gap-0 sm:py-0">
         <CardHeader className="gap-3 border-b border-border/40 pt-5 sm:pt-6">
           <CardTitle className="text-xl leading-tight font-bold tracking-tight sm:text-2xl">
