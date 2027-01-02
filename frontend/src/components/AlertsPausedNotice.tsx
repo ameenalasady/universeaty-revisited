@@ -20,8 +20,10 @@ const AlertsPausedNotice: React.FC = () => {
     >
       <div className="overflow-hidden">
         {paused && (
-          <p className="mt-4 rounded-lg border border-yellow-500/20 bg-yellow-500/10 px-4 py-2.5 text-center text-sm font-medium text-balance text-yellow-800 dark:text-yellow-500">
-            Email alerts are paused. We've hit today's sending limit.
+          <p className="mt-4 rounded-lg border border-yellow-500/20 bg-yellow-500/10 px-4 py-2.5 text-center text-sm font-medium text-yellow-800 dark:text-yellow-500">
+            {/* On phones, the line breaks between the sentences */}
+            <span className="inline-block">Email alerts are paused.</span>{" "}
+            <span className="inline-block">We've hit today's sending limit.</span>
           </p>
         )}
       </div>
