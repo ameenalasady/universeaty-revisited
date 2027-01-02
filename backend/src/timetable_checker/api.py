@@ -69,6 +69,7 @@ from .alert_links import (  # noqa: E402
     stop_page_url,
     verify_stop_token,
 )
+from .email_utils import are_alerts_paused  # noqa: E402
 
 # --- Application-Specific Imports ---
 """
@@ -277,7 +278,7 @@ def add_caching_headers(response):
             response.headers["Cache-Control"] = (
                 "public, max-age=3600"  # Cache for 1 hour
             )
-        elif path == "/sms":
+        elif path in ("/sms", "/alerts/status"):
             response.headers["Cache-Control"] = "public, max-age=60"
         else:
             # Default for other successful GET requests: force revalidation
@@ -1752,6 +1753,19 @@ def cancel_user_watch(request_id):
     if active_client.storage.cancel_request(g.user_email, request_id):
         return jsonify({"message": "Watch request cancelled."}), 200
     return jsonify({"error": "Failed to cancel request or request not found."}), 404
+
+
+# --- Seat Alert Status ---
+
+
+@app.route("/alerts/status", methods=["GET"])
+@limiter.limit("60 per minute; 5 per second")
+def get_alert_status():
+    """
+    Returns whether seat alerts are paused because the email sending limit is reached:
+    {"paused": true or false}. The providers, counts and limits stay private.
+    """
+    return jsonify({"paused": are_alerts_paused()}), 200
 
 
 # --- Text Message Alerts ---

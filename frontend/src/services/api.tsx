@@ -527,6 +527,19 @@ export const stopAlerts = async (token: string): Promise<{ message: string }> =>
   return handleResponse<{ message: string }>(response);
 };
 
+// === Seat Alert Status ===
+
+/**
+ * Whether seat alerts are paused because the email sending limit is reached.
+ * Throws if that isn't known, for example with an older backend without this endpoint.
+ */
+export const getAlertsPaused = async (): Promise<boolean> => {
+  const response = await fetch(`${API_BASE_URL}/alerts/status`);
+  if (!response.ok) throw new Error(`Alert status: ${response.status}`);
+  const { paused } = await response.json();
+  return paused === true;
+};
+
 // === Text Message Alerts ===
 
 /**

@@ -644,6 +644,163 @@ def test_gmail_limit_does_not_block_a_working_primary(load, servers, primary_set
     assert len(servers.primary.messages) == 1
 
 
+# --- The notice on the website ---
+
+
+@pytest.fixture
+def set_now(monkeypatch):
+    """Returns a function that sets the time of day on 1 January 2027, or days later."""
+
+    def _set(hour, minute=0, day=0):
+        now = datetime(2027, 1, 1, hour, minute, tzinfo=UTC) + timedelta(days=day)
+        monkeypatch.setattr(
+            sys.modules[f"{PACKAGE}.email_quota"],
+            "time",
+            types.SimpleNamespace(time=now.timestamp),
+        )
+
+    return _set
+
+
+@pytest.fixture
+def load_small_primary(load, primary_settings):
+    """Loads email_utils with room for one alert and one access code a day."""
+    return lambda: load(
+        **primary_settings, PRIMARY_SMTP_DAILY_LIMIT=2, PRIMARY_SMTP_AUTH_RESERVE=1
+    )
+
+
+def test_alerts_are_not_paused_while_gmail_works(load_small_primary, set_now):
+    email_utils = load_small_primary()
+    set_now(12)
+    assert not email_utils.are_alerts_paused()
+    assert all([send_alert(email_utils) for _ in range(3)])
+    assert not email_utils.are_alerts_paused()
+
+
+def test_alerts_stay_paused_until_gmail_accepts_an_email(
+    load_gmail_last, servers, set_now
+):
+    servers.gmail.data_reply = GMAIL_LIMIT
+    settings = {"PRIMARY_SMTP_DAILY_LIMIT": 1, "PRIMARY_SMTP_AUTH_RESERVE": 0}
+    email_utils = load_gmail_last(**settings)
+    primaries = email_utils._providers[:-1]
+    set_now(12)
+    for primary in primaries:
+        assert primary.quota.reserve()
+    assert not send_alert(email_utils)
+    assert email_utils.are_alerts_paused()
+
+    # The pause after the refusal ends, which doesn't mean that Gmail works again
+    end_limit_pause(email_utils._providers[-1])
+    set_now(13)
+    assert not email_utils.is_sending_limit_reached()
+    assert email_utils.are_alerts_paused()
+    assert not send_alert(email_utils)
+    assert email_utils.are_alerts_paused()
+
+    email_utils = load_gmail_last(**settings)  # a restart
+    set_now(14)
+    assert not email_utils.is_sending_limit_reached()
+    assert email_utils.are_alerts_paused()
+
+    servers.gmail.data_reply = "250 OK"
+    assert send_alert(email_utils)
+    assert not email_utils.are_alerts_paused()
+    email_utils = load_gmail_last(**settings)
+    set_now(14)
+    assert not email_utils.are_alerts_paused()
+
+
+def test_daily_reset_of_the_primary_ends_the_pause(
+    load_small_primary, servers, set_now
+):
+    servers.gmail.data_reply = GMAIL_LIMIT
+    email_utils = load_small_primary()
+    set_now(20)
+    assert send_alert(email_utils)
+    assert not send_alert(email_utils)
+    assert send_code(email_utils)  # from the reserve, so it says nothing about alerts
+    assert email_utils.are_alerts_paused()
+    set_now(23, 59)
+    assert email_utils.are_alerts_paused()
+    set_now(0, day=1)
+    assert not email_utils.are_alerts_paused()
+
+    # Used up again, and nothing has shown yet that Gmail still refuses
+    assert send_alert(email_utils)
+    assert not email_utils.are_alerts_paused()
+    end_limit_pause(email_utils._providers[-1])
+    assert not send_alert(email_utils)
+    assert email_utils.are_alerts_paused()
+
+
+def test_refusal_just_before_the_reset_still_counts_during_its_pause(
+    load_small_primary, servers, set_now
+):
+    servers.gmail.data_reply = GMAIL_LIMIT
+    email_utils = load_small_primary()
+    set_now(23, 55)
+    assert all([send_alert(email_utils), not send_alert(email_utils)])
+    set_now(0, 5, day=1)
+    assert not email_utils.are_alerts_paused()
+    assert send_alert(email_utils)
+    assert email_utils.are_alerts_paused()
+    set_now(0, 11, day=1)
+    assert not email_utils.are_alerts_paused()
+
+
+@pytest.mark.parametrize("quota", [RESEND_DAILY_QUOTA, RESEND_MONTHLY_QUOTA])
+def test_primary_that_says_its_quota_is_used_up_counts_as_full(
+    load, servers, primary_settings, set_now, quota
+):
+    servers.primary.data_reply = f"550 {quota}"
+    servers.gmail.data_reply = GMAIL_LIMIT
+    email_utils = load(**primary_settings)
+    set_now(12)
+    assert not send_alert(email_utils)
+    for provider in email_utils._providers:
+        end_limit_pause(provider)
+    set_now(13)
+    assert email_utils.are_alerts_paused()
+    servers.primary.data_reply = "250 OK"
+    assert send_alert(email_utils)
+    assert not email_utils.are_alerts_paused()
+
+
+def test_old_refusal_by_gmail_alone_runs_out(load, servers, set_now):
+    servers.gmail.data_reply = GMAIL_LIMIT
+    email_utils = load()
+    set_now(12)
+    assert not send_alert(email_utils)
+    set_now(11, 59, day=1)
+    assert email_utils.are_alerts_paused()
+    set_now(12, 1, day=1)
+    assert not email_utils.are_alerts_paused()
+
+
+def test_outage_is_not_a_sending_limit(load_gmail_last, servers):
+    servers.gmail.reject_login = True
+    email_utils = load_gmail_last(SMTP_CIRCUIT_FAILURE_THRESHOLD=1)
+    assert not send_alert(email_utils)
+    assert email_utils.is_smtp_circuit_open()
+    assert not email_utils.are_alerts_paused()
+
+
+def test_gmail_limit_alone_does_not_pause_alerts(load, servers, primary_settings):
+    email_utils = load(**primary_settings)
+    email_utils._providers[-1].circuit.record_sending_limit()
+    assert not email_utils.are_alerts_paused()
+
+
+def test_unusable_database_does_not_stop_emails_or_the_status(load, servers, tmp_path):
+    (tmp_path / "test.db").mkdir()
+    email_utils = load()
+    assert send_alert(email_utils)
+    email_utils._providers[-1].circuit.record_sending_limit()
+    assert email_utils.are_alerts_paused()  # only a restart would forget it
+
+
 # --- What happens to a watch ---
 
 
