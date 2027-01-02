@@ -5,10 +5,12 @@ message was reworded, its pattern in log_stats.py has to follow.
 """
 
 import logging
+import secrets
 import sqlite3
 import threading
 import time
 from collections import Counter, deque
+from contextlib import closing
 from unittest.mock import Mock, patch
 from urllib.parse import quote
 
@@ -17,10 +19,18 @@ from app.utils.log_stats import LogReader
 from app.utils.log_tailer import tail_log
 from conftest import OTHER_PHONE, PHONE
 from tests.alert_helpers import FALL, make_client, run_workers, watch
-from timetable_checker import email_utils, logging_config, sms_alerts, twilio_api
+from timetable_checker import (
+    email_utils,
+    logging_config,
+    sms_alerts,
+    twilio_api,
+    web_push,
+)
 from timetable_checker.email_quota import DailyQuota
+from timetable_checker.push_alerts import PushAlerts
 from timetable_checker.sms_settings import load_sms_settings
 from timetable_checker.twilio_api import Outcome, SendResult
+from timetable_checker.web_push import PushDevice, VapidKey
 
 STUDENT = "student@example.com"
 MATH = "MATH 1ZA3"
@@ -428,3 +438,39 @@ def test_alert_that_is_given_up(backend_log, tmp_path):
     run_check(client)
     (problem,) = backend_log().email_problems
     assert problem.text.startswith(f"Request {request_id} exceeded max notify attempts")
+
+
+# --- Browser notifications ---
+
+
+def test_notifications_are_not_counted_as_anything_else(backend_log, tmp_path):
+    """They are in the log, but must not look like emails, texts or failed requests."""
+    device = PushDevice("https://fcm.googleapis.com/fcm/send/x", "x", "x")
+    client = make_client(tmp_path, {FALL: {MATH: {"C01": 1}}})
+    client.push = PushAlerts(client.db_path, VapidKey(secrets.token_urlsafe(32)))
+    watch(client, STUDENT, MATH, "C01")
+    results = {
+        web_push.Outcome.ACCEPTED: 201,
+        web_push.Outcome.GONE: 410,
+        web_push.Outcome.TRY_AGAIN: 503,
+        web_push.Outcome.REFUSED: 403,
+        web_push.Outcome.NO_ANSWER: None,
+    }
+    before = vars(backend_log())
+    for outcome, status in results.items():
+        client.push.turn_on(STUDENT, device)
+        with closing(sqlite3.connect(client.db_path)) as conn, conn:
+            conn.execute("UPDATE push_watches SET sent_at = NULL")
+        [(_, [device_id])] = client.push.waiting().items()
+        opening = client._describe_opening(
+            client.storage.get_pending_requests()[0], {"open_seats": 1}
+        )
+        client.push.alert(device_id, [opening])
+        result = web_push.SendResult(outcome, status)
+        with patch.object(web_push, "send", return_value=result):
+            client.push._send_alert(*client.push._next())
+        client.push._waiting.clear()
+    after = vars(backend_log())
+    assert after.pop("lines").total() == before.pop("lines").total() + len(results)
+    del after["last_at"], before["last_at"]
+    assert after == before

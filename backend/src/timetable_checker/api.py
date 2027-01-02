@@ -18,6 +18,7 @@ import logging
 import os
 import re
 import secrets
+import sqlite3
 import string
 import sys
 import threading
@@ -32,6 +33,7 @@ from flask import Flask, g, jsonify, redirect, request
 from flask_cors import CORS
 from flask_limiter import Limiter
 from flask_limiter.util import get_remote_address
+from limits import parse as parse_limit
 from werkzeug.middleware.proxy_fix import ProxyFix
 
 # --- Import Configuration First ---
@@ -94,6 +96,7 @@ try:
     from .phone_numbers import describe_contacts, normalize_canadian_number
     from .terms import is_term_finished
     from .timetable_client import McMasterTimetableClient
+    from .web_push import is_allowed_endpoint, read_device
 except ImportError as e:
     print(f"Error: Could not import required components: {e}", file=sys.stderr)
     print(
@@ -278,7 +281,7 @@ def add_caching_headers(response):
             response.headers["Cache-Control"] = (
                 "public, max-age=3600"  # Cache for 1 hour
             )
-        elif path in ("/sms", "/alerts/status"):
+        elif path in ("/sms", "/push", "/alerts/status"):
             response.headers["Cache-Control"] = "public, max-age=60"
         else:
             # Default for other successful GET requests: force revalidation
@@ -394,6 +397,39 @@ phone_watch_limit = limiter.shared_limit(
     deduct_when=lambda response: response.status_code < 300,
     error_message="Too many watches with a phone number today. Use only an email address.",
 )
+
+
+# How often notifications can be turned on for a device, an address and from one IP
+# address, which a whole campus can share. Each new watch counts as one time.
+PUSH_LIMIT = parse_limit("100 per day")
+PUSH_LIMIT_IP = parse_limit("500 per day")
+
+
+def may_notify(email, device):
+    """Counts one more time, and returns whether that is within all limits."""
+    checks = (
+        (PUSH_LIMIT_IP, get_remote_address()),
+        (PUSH_LIMIT, address_id(email)),
+        (PUSH_LIMIT, address_id(device.endpoint)),
+    )
+    return all([limiter.limiter.hit(limit, "push", key) for limit, key in checks])
+
+
+def read_watch_device(data, email, push):
+    """
+    Reads the optional "push" of a request for a new watch: the subscription of the
+    browser it is made in, to notify that device too.
+
+    Returns the device or None, and what to tell a person whose device can't be notified.
+    That is never an error, because the watch works without it.
+    """
+    subscription = data.get("push")
+    if not subscription:
+        return None, ""
+    device = read_device(subscription) if push.public_key else None
+    if not device or not may_notify(email, device):
+        return None, " This device won't be notified."
+    return device, ""
 
 
 def get_client_or_abort():
@@ -1017,6 +1053,9 @@ def add_watch_request():
     Request Body: JSON payload representing the watch request with required string fields:
         - email: User's email address.
         - phone: Optional Canadian mobile number, to get a text as well.
+        - push: Optional push subscription of the browser (PushSubscription.toJSON()), to
+                get a notification on this device as well. If it can't be used, the watch
+                is added without it, and the message says so.
         - term_id: Numeric string term identifier.
         - course_code: Course code string (e.g., "COMPSCI 1JC3").
         - section_key: Unique identifier string for the specific lecture/lab/tutorial section.
@@ -1078,6 +1117,8 @@ def add_watch_request():
     except InvalidInputError as e:
         log.warning(f"/watch request failed: {e}")
         return jsonify({"error": str(e)}), 400
+    device, device_note = read_watch_device(data, email, active_client.push)
+    note += device_note
 
     if not isinstance(term_id, str):  # Check type first
         log.warning(
@@ -1158,6 +1199,7 @@ def add_watch_request():
             term_id=term_id,
             course_code=normalized_course_code,
             section_key=section_key.strip(),  # Normalize section key
+            device=device,
         )
 
         log.info(
@@ -1291,6 +1333,8 @@ def add_batch_watch_request():
         email, phone, note = read_contacts(data, active_client.sms)
     except InvalidInputError as e:
         return jsonify({"error": str(e)}), 400
+    device, device_note = read_watch_device(data, email, active_client.push)
+    note += device_note
 
     if not isinstance(term_id, str) or not term_id.isdigit():
         return jsonify({"error": "Invalid 'term_id' format."}), 400
@@ -1307,6 +1351,7 @@ def add_batch_watch_request():
             term_id=term_id,
             course_code=normalized_course_code,
             section_keys=[str(k).strip() for k in section_keys],
+            device=device,
         )
 
         return jsonify(
@@ -1799,6 +1844,92 @@ def stop_texts():
     except DatabaseError:
         return jsonify({"error": "Texts could not be stopped. Try again."}), 500
     return jsonify({"message": "Texts stopped."}), 200
+
+
+# --- Browser Notifications ---
+
+
+@app.route("/push", methods=["GET"])
+def get_push_key():
+    """
+    Returns what a browser needs to subscribe to notifications: {"public_key": "..."}, or
+    null if they are off.
+    """
+    active_client = get_client_or_abort()
+    if isinstance(active_client, tuple):
+        return active_client
+    return jsonify({"public_key": active_client.push.public_key}), 200
+
+
+@app.route("/user/push", methods=["POST"])
+@limiter.limit("60 per hour; 15 per minute")
+@require_jwt_auth
+def set_user_push():
+    """
+    Endpoint: POST /user/push
+    Purpose: Turns notifications on this device on or off for all of the user's active
+             watches, or only tells which of them have it on.
+    Request Body: {"subscription": what PushSubscription.toJSON() returns,
+                   "enabled": true or false, or left out to change nothing}
+    Response: {"request_ids": [...]}, the active watches that notify this device now.
+              Other devices aren't mentioned.
+    """
+    active_client = get_client_or_abort()
+    if isinstance(active_client, tuple):
+        return active_client
+    push = active_client.push
+    if not push.public_key:
+        return jsonify({"error": "Notifications are not available right now."}), 503
+
+    data = request.get_json(silent=True)
+    data = data if isinstance(data, dict) else {}
+    device = read_device(data.get("subscription"))
+    enabled = data.get("enabled")
+    if not device or enabled not in (True, False, None):
+        return jsonify({"error": "This device can't be notified."}), 400
+    if enabled and not may_notify(g.user_email, device):
+        return jsonify({"error": "Too many changes today. Try again tomorrow."}), 429
+
+    try:
+        if enabled:
+            request_ids = push.turn_on(g.user_email, device)
+        elif enabled is False:
+            push.turn_off(g.user_email, device)
+            request_ids = []
+        else:
+            request_ids = push.watches_on(g.user_email, device)
+    except sqlite3.Error:
+        log.exception("Could not change the notifications of a device.")
+        return jsonify({"error": "That didn't work. Try again."}), 500
+    return jsonify({"request_ids": request_ids}), 200
+
+
+@app.route("/push/change", methods=["POST"])
+@limiter.limit("30 per hour; 10 per minute")
+def change_push_subscription():
+    """
+    Endpoint: POST /push/change
+    Purpose: Moves the notifications of a device to the new subscription that its browser
+             made in place of the old one. Only the browser and the server know the old
+             endpoint, so it works like a password.
+    Request Body: {"old_endpoint": "...", "subscription": {...}}
+    Response: The same whether or not the old endpoint was known.
+    """
+    active_client = get_client_or_abort()
+    if isinstance(active_client, tuple):
+        return active_client
+    data = request.get_json(silent=True)
+    data = data if isinstance(data, dict) else {}
+    device = read_device(data.get("subscription"))
+    old_endpoint = data.get("old_endpoint")
+    if not device or not is_allowed_endpoint(old_endpoint):
+        return jsonify({"error": "This device can't be notified."}), 400
+    try:
+        active_client.push.replace_device(old_endpoint, device)
+    except sqlite3.Error:
+        log.exception("Could not change the subscription of a device.")
+        return jsonify({"error": "That didn't work. Try again."}), 500
+    return jsonify({"message": "Saved."}), 200
 
 
 # --- Stop Link (no login) ---

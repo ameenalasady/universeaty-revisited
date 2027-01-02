@@ -1,4 +1,7 @@
+import { useEffect } from "react";
 import { useQuery, useMutation } from "@tanstack/react-query";
+import { toast } from "sonner";
+import { getSubscription, isPushKnown, syncPush } from "@/lib/push";
 import {
   getTerms,
   getCourses,
@@ -9,6 +12,7 @@ import {
   getTermbundle,
   getTextWatchLimit,
   getAlertsPaused,
+  getPushKey,
   Term,
   CourseDetails,
   WatchRequestPayload,
@@ -67,16 +71,32 @@ export const useCourseDetails = (
 
 // --- Mutation Hook ---
 
+/** With the key if the watch should notify this device too */
+type WithPushKey<Payload> = Omit<Payload, "push"> & { pushKey?: string | null };
+
+/** The subscription to send with a new watch, which is added whether or not there is one. */
+const getWatchSubscription = async (pushKey?: string | null) => {
+  if (!pushKey) return undefined;
+  try {
+    return await getSubscription(pushKey);
+  } catch (e) {
+    console.warn("Failed to subscribe to notifications:", e);
+    toast.warning("This device won't be notified");
+  }
+};
+
 export const useAddWatchRequest = () => {
-  return useMutation<WatchResponse, ApiError | Error, WatchRequestPayload>({
+  return useMutation<WatchResponse, ApiError | Error, WithPushKey<WatchRequestPayload>>({
     // Error type can include ApiError
-    mutationFn: addWatchRequest,
+    mutationFn: async ({ pushKey, ...payload }) =>
+      addWatchRequest({ ...payload, push: await getWatchSubscription(pushKey) }),
   });
 };
 
 export const useAddBatchWatchRequest = () => {
-  return useMutation<WatchBatchResponse, ApiError | Error, WatchBatchRequestPayload>({
-    mutationFn: addBatchWatchRequest,
+  return useMutation<WatchBatchResponse, ApiError | Error, WithPushKey<WatchBatchRequestPayload>>({
+    mutationFn: async ({ pushKey, ...payload }) =>
+      addBatchWatchRequest({ ...payload, push: await getWatchSubscription(pushKey) }),
   });
 };
 
@@ -119,6 +139,25 @@ export const useTextWatchLimit = () => {
     staleTime: 1000 * 60 * 1,
     retry: false, // Until it is known, only email is offered
   });
+};
+
+/** Null as long as it isn't known, and if notifications are off. */
+export const usePushKey = (enabled: boolean = true): string | null => {
+  const { data } = useQuery<string | null, Error>({
+    queryKey: ["pushKey"],
+    queryFn: getPushKey,
+    retry: false,
+    enabled,
+  });
+  return data ?? null;
+};
+
+/** Keeps the notifications of this device working after its browser changed something. */
+export const usePushSync = () => {
+  const pushKey = usePushKey(isPushKnown());
+  useEffect(() => {
+    if (pushKey) syncPush(pushKey).catch((e) => console.warn("Failed to sync notifications:", e));
+  }, [pushKey]);
 };
 
 /** False as long as it isn't known. Hidden tabs don't ask, and catch up when shown again. */

@@ -1,6 +1,7 @@
 import { useState, useEffect } from "react";
 import { Toaster } from "sonner";
 import { useMediaQuery } from "@/hooks/useMediaQuery";
+import { usePushSync } from "@/hooks/useCourseData";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { GraduationCap } from "lucide-react";
@@ -36,6 +37,7 @@ function getViewFromUrl(): View {
  */
 function App() {
   const isMobile = useMediaQuery("(max-width: 639px)");
+  usePushSync();
   const [stopToken] = useState(() => new URLSearchParams(window.location.search).get("stop"));
   const [view, setView] = useState<View>(getViewFromUrl);
 
@@ -80,10 +82,12 @@ function App() {
   return (
     <TooltipProvider>
       <CourseSelectionProvider>
-        <div className="mx-auto flex min-h-[100dvh] w-full max-w-5xl flex-col px-4 sm:px-6 lg:px-8">
+        <div className="mx-auto flex min-h-[100dvh] w-full max-w-5xl flex-col px-4 pt-[env(safe-area-inset-top)] sm:px-6 lg:px-8">
           <Toaster
             richColors
             position={isMobile ? "top-center" : "top-right"}
+            // Below the status bar when it is opened from the Home Screen of an iPhone
+            mobileOffset={{ top: "calc(1rem + env(safe-area-inset-top))" }}
             theme="system"
             closeButton
           />

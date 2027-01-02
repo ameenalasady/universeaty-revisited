@@ -11,10 +11,12 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import NotifyDevice from "@/components/NotifyDevice";
 import { Loader2, LucideIcon, Mail, Eye, Phone, XCircle } from "lucide-react";
 import { useMediaQuery } from "@/hooks/useMediaQuery";
 import { useVisibleViewport } from "@/hooks/useVisibleViewport";
 import { isValidEmail, isValidPhone } from "@/lib/contacts";
+import { isPushWanted } from "@/lib/push";
 import { cn } from "@/lib/utils";
 import { CourseDetailsSection, WatchContacts } from "@/services/api";
 
@@ -111,7 +113,9 @@ interface WatchSectionDialogProps {
   textWatchLimit: number;
   /** Whether to ask for a phone number too */
   offersTexts: boolean;
-  onSubmit: (contacts: WatchContacts) => void;
+  /** What a browser needs for notifications, or null if they aren't available */
+  pushKey: string | null;
+  onSubmit: (contacts: WatchContacts, notifiesDevice: boolean) => void;
   /** Opens the Manage page in place of this one */
   onManage: () => void;
   isPending: boolean;
@@ -127,12 +131,14 @@ export const WatchSectionDialog: React.FC<WatchSectionDialogProps> = ({
   courseCode,
   textWatchLimit,
   offersTexts,
+  pushKey,
   onSubmit,
   onManage,
   isPending,
 }) => {
   const [email, setEmail] = useState("");
   const [phone, setPhone] = useState("");
+  const [notifiesDevice, setNotifiesDevice] = useState(false);
   const footerRef = useRef<HTMLDivElement>(null);
 
   const isTouch = useMediaQuery("(pointer: coarse)");
@@ -148,6 +154,7 @@ export const WatchSectionDialog: React.FC<WatchSectionDialogProps> = ({
     if (isOpen) {
       setEmail(localStorage.getItem("universeaty_userEmail") || "");
       setPhone((offersTexts && localStorage.getItem("universeaty_userPhone")) || "");
+      setNotifiesDevice(isPushWanted());
     }
   }, [isOpen, offersTexts]);
 
@@ -187,7 +194,7 @@ export const WatchSectionDialog: React.FC<WatchSectionDialogProps> = ({
     if ((!isBatch && !section) || (isBatch && sections.length === 0)) {
       return;
     }
-    onSubmit(contacts);
+    onSubmit(contacts, notifiesDevice);
   };
 
   const handleManageClick = (e: React.MouseEvent) => {
@@ -300,6 +307,17 @@ export const WatchSectionDialog: React.FC<WatchSectionDialogProps> = ({
               >
                 {manageLink}
               </ContactField>
+            )}
+            {pushKey && (
+              <div className="-mt-4 -mb-2 sm:grid sm:grid-cols-4 sm:gap-x-4">
+                <NotifyDevice
+                  publicKey={pushKey}
+                  checked={notifiesDevice}
+                  onChange={setNotifiesDevice}
+                  disabled={isPending}
+                  className="sm:col-span-3 sm:col-start-2"
+                />
+              </div>
             )}
           </div>
           <DialogFooter

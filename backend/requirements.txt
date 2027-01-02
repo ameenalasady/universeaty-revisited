@@ -9,3 +9,5 @@ redis==5.2.1
 flask-cors==6.0.0
 Jinja2==3.1.6
 PyJWT==2.15.0
+cryptography==51.0.1
+cffi==2.1.1

@@ -16,7 +16,9 @@ sys.path.insert(
 )
 os.environ.setdefault("JWT_SECRET_KEY", "test-secret")
 os.environ.setdefault("ADMIN_API_KEY", "test-admin-key")
-for name in [name for name in os.environ if name.startswith(("TWILIO_", "SMS_"))]:
+for name in [
+    name for name in os.environ if name.startswith(("TWILIO_", "SMS_", "VAPID_"))
+]:
     del os.environ[name]
 
 _connect = sqlite3.connect
