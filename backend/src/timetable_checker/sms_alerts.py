@@ -2,10 +2,14 @@
 """
 Optional text messages about open seats, paid from a fixed amount of Twilio credit.
 
-A text is an extra to an email. It is queued only after the email was accepted and the
-watch was marked as notified: until then the alert may be tried again, and each try would
-be another text to pay for. Some older watches have only a number (see RequestStorage).
-For those the text is the alert, and they stay pending until it can be sent.
+A text is an extra to an email. It is queued after the email was accepted and the watch was
+marked as notified, or once it is known that the email can't be sent now. The watch then
+stays pending for the email, which is tried again. A watch is marked as texted before its
+text is sent (see SmsStorage.reserve), so those tries don't lead to more texts to pay for.
+Watching again, or entering a number again, clears the mark.
+
+Some older watches have only a number (see RequestStorage). For those the text is the
+alert, and they stay pending until it can be sent.
 
 Texts have their own thread, so a slow or failing one can't hold up an email. Nothing is
 ever sent twice.
@@ -183,7 +187,7 @@ class SmsAlerts:
 
     def must_wait(self, phone: str) -> bool:
         """
-        Whether an alert that is only a text has to wait for now. Checked every cycle
+        Whether a text without an email has to wait for now. Checked every cycle
         while a seat is open, so it doesn't contact Twilio or write to the log.
         """
         return self.refusal(phone) not in (None, Refusal.TOTAL_LIMIT)
@@ -205,11 +209,8 @@ class SmsAlerts:
 
     def _send_alert(self, phone: str, openings: list[dict[str, Any]], queued: float):
         # The person may have stopped texts, or been sent this one, since it was queued
-        wanted, text_only_ids = self._storage.still_wanted(
-            phone, [o["request_id"] for o in openings]
-        )
-        openings = [o for o in openings if o["request_id"] in wanted]
-        if not openings:
+        request_ids = [o["request_id"] for o in openings]
+        if not self._storage.still_wanted(phone, request_ids):
             return
         if time.time() - queued > MAX_QUEUE_SECONDS:
             log.warning("Text not sent: it waited too long.")
@@ -226,18 +227,22 @@ class SmsAlerts:
             return
 
         reservation = self._storage.reserve(
-            phone, text_only_ids, self._settings, self._balance
+            phone, request_ids, self._settings, self._balance
         )
+        if reservation is None:
+            return
         if isinstance(reservation, Refusal):
             log.info(f"Text not sent: {reservation.name}.")
             return
 
+        openings = [o for o in openings if o["request_id"] in reservation.wanted]
         result = twilio_api.send_message(
             self._settings, phone, build_alert_text(openings)
         )
+        covered = sorted(reservation.wanted.union(reservation.text_only_ids))
         log.info(
-            f"Text to {mask_number(phone)} for requests "
-            f"{sorted(wanted.union(text_only_ids))}: {result.outcome.name}."
+            f"Text to {mask_number(phone)} for requests {covered}: "
+            f"{result.outcome.name}."
         )
         if result.outcome is Outcome.ACCEPTED:
             if result.segments > 1:
@@ -250,7 +255,7 @@ class SmsAlerts:
             self._pause(NO_ANSWER_PAUSE_SECONDS)
         else:
             rejected = result.outcome is Outcome.REJECTED
-            self._storage.release(reservation, text_only_ids, failed=rejected)
+            self._storage.release(reservation, failed=rejected)
             failures += rejected
             if result.outcome is Outcome.ACCOUNT_PROBLEM:
                 self._pause(ACCOUNT_PAUSE_SECONDS)

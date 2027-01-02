@@ -103,7 +103,7 @@ class _TextAlert:
     """
 
     def __init__(self, phone: str, send: Callable[[str, list[dict[str, Any]]], None]):
-        self._phone = phone
+        self.phone = phone
         self._send = send
         self._openings: list[dict[str, Any]] = []
         self._unfinished = 1  # the cycle itself
@@ -120,7 +120,7 @@ class _TextAlert:
             self._unfinished -= 1
             is_ready = not self._unfinished and self._openings
         if is_ready:
-            self._send(self._phone, self._openings)
+            self._send(self.phone, self._openings)
 
 
 class _AlertBatch:
@@ -169,7 +169,7 @@ class _AlertBatch:
         self.queued_ids: set[int] = set()
 
     def add(self, email: str | None, phone: str | None, opening: dict[str, Any]):
-        """Needs an email address, a number or both."""
+        """Needs an email address, a number or both. The alert is for what is given."""
         if phone:
             text = self._texts.setdefault(phone, _TextAlert(phone, self._send_text))
             self._texts_by_id[opening["request_id"]] = text
@@ -943,15 +943,18 @@ class McMasterTimetableClient:
                             except ValueError:
                                 pass
 
-                        if not email and not self._can_text(phone):
-                            continue  # without a log line, as this can go on for days
-
                         if email and email_utils.is_smtp_circuit_open():
                             log.warning(
                                 f"SMTP circuit open — skipping notification queue "
                                 f"for request {req_id} this cycle."
                             )
-                            continue
+                            if not phone or req["texted_at"]:
+                                continue
+                            # Only a text for now. The watch stays pending for the email.
+                            email = None
+
+                        if not email and not self._can_text(phone):
+                            continue  # without a log line, as this can go on for days
 
                         log.info(
                             f"Open seats ({current_open_seats}) for {course_code}! Preparing alert for {describe_contacts(email, phone)} (ID: {req_id})."
@@ -1035,7 +1038,7 @@ class McMasterTimetableClient:
         )
 
     def _can_text(self, phone: str) -> bool:
-        """Whether an alert that is only a text can go out now. Never raises."""
+        """Whether a text can go out now without an email. Never raises."""
         try:
             return not self.sms.must_wait(phone)
         except Exception:
@@ -1489,9 +1492,9 @@ class McMasterTimetableClient:
                 if task is None:  # Sentinel value for shutdown
                     self.notification_queue.task_done()
                     break
-                emailed = []
+                to_text = []
                 try:
-                    emailed = self._send_alert(sender, task)
+                    to_text = self._send_alert(sender, task)
                 except Exception:
                     log.exception("Unexpected error in notification worker loop.")
                 finally:
@@ -1503,7 +1506,7 @@ class McMasterTimetableClient:
                         text.finish(
                             [
                                 o
-                                for o in emailed
+                                for o in to_text
                                 if task["texts"].get(o["request_id"]) is text
                             ]
                         )
@@ -1519,7 +1522,8 @@ class McMasterTimetableClient:
         fails, they all stay pending and back off, so the next attempt is for all of them.
 
         Returns:
-            The openings that were emailed.
+            The openings that a text can follow for: those that were emailed, or if that
+            isn't possible now, those that can be texted without waiting for it.
         """
         email = task["email"]
 
@@ -1581,7 +1585,7 @@ class McMasterTimetableClient:
             log.warning(
                 f"Notification worker: sending limit reached, requests {req_ids} stay pending."
             )
-            return []
+            return self._can_text_now(task, openings)
         else:
             # Leave the requests pending; the check loop retries on its own schedule
             log.warning(
@@ -1589,7 +1593,21 @@ class McMasterTimetableClient:
             )
         for req_id in req_ids:
             self.storage.record_notify_attempt(req_id, success=success)
-        return openings if success else []
+        return openings if success else self._can_text_now(task, openings)
+
+    def _can_text_now(
+        self, task: dict[str, Any], openings: list[dict[str, Any]]
+    ) -> list[dict[str, Any]]:
+        """
+        Which openings to text although their email failed. The others are left for the
+        next attempt, without a log line each time.
+        """
+        texts = task["texts"]
+        return [
+            o
+            for o in openings
+            if (text := texts.get(o["request_id"])) and self._can_text(text.phone)
+        ]
 
     def shutdown(self):
         """Gracefully stops all background threads and drains the notification queue."""

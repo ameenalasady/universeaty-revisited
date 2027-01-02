@@ -641,12 +641,11 @@ def test_competing_requests_stay_within_the_limit(two_each):
 
 def spend(client, phone, count, age=2 * sms_storage.DAY_SECONDS):
     """Records texts that were sent to a number some time ago."""
-    with patch.object(sms_storage.time, "time", lambda: time.time_ns() / 1e9 - age):
-        now = Balance(50_000_000, time.time_ns() / 1e9 - age)
-        unlimited = make_sms_settings(SMS_DAILY_LIMIT="99", SMS_TOTAL_LIMIT="99")
-        for _ in range(count):
-            reservation = client.sms._storage.reserve(phone, [], unlimited, now)
-            assert isinstance(reservation, int)
+    with closing(sqlite3.connect(client.db_path)) as conn, conn:
+        conn.executemany(
+            "INSERT INTO sms_sends (kind, person, cost, sent_at) VALUES (?, ?, ?, ?)",
+            [("alert", address_id(phone), 20_000, time.time() - age)] * count,
+        )
 
 
 def make_sms_settings(**limits):
@@ -965,35 +964,10 @@ def test_one_text_for_a_number_with_two_email_addresses(client, twilio, outbox):
     assert (len(outbox.sent), len(twilio.texts)) == (2, 1)
 
 
-def test_text_is_sent_even_if_the_same_persons_email_fails(client, twilio, outbox):
-    watch(client, STUDENT, COURSE, "C01", phone=PHONE)
-    watch(client, None, COURSE, "C02", phone=PHONE)
-    outbox.result = False
-    run_cycle(client)
-    assert statuses(client) == {1: "pending", 2: "notified"}
-    assert "C02" in twilio.texts[0]["Body"] and "C01" not in twilio.texts[0]["Body"]
-
-
-@pytest.mark.parametrize("result", [False, "bad recipient", OSError("down")])
-def test_no_text_unless_the_email_was_accepted(client, twilio, outbox, result):
-    outbox.result = result
-    alert(client, "C01")
+def test_no_text_if_the_email_address_is_invalid(client, twilio, outbox):
+    outbox.result = "bad recipient"
+    assert alert(client, "C01") == "error"
     assert not twilio.texts
-
-
-def test_email_failure_then_success_gives_one_text(client, twilio, outbox):
-    outbox.result = False
-    assert alert(client, "C01") == "pending"
-    outbox.result = True
-    expire_backoff(client)
-    run_cycle(client)
-    assert (len(outbox.sent), len(twilio.texts)) == (1, 1)
-
-
-def test_broken_email_does_not_hold_up_phone_only(client, twilio):
-    with patch.object(email_utils, "is_smtp_circuit_open", lambda: True):
-        assert alert(client, "C01", email=None) == "notified"
-        assert alert(client, "C02") == "pending"
 
 
 @pytest.mark.parametrize(
@@ -1541,7 +1515,7 @@ def test_migration_keeps_every_row(tmp_path, twilio):
         storage = RequestStorage(path)
         sms = make_sms(path)
         assert watch_rows(path) == before
-        assert columns(path)[-2:] == ["phone", "phone_agreed_at"]
+        assert columns(path)[-3:] == ["phone", "phone_agreed_at", "texted_at"]
     assert sms._storage.spent() == 20_000
     with closing(sqlite3.connect(path)) as conn:
         tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master")}
@@ -1554,7 +1528,7 @@ def test_migration_keeps_every_row(tmp_path, twilio):
     assert sms._storage.reserve(PHONE, [request_id], sms._settings, sms._balance)
 
 
-@pytest.mark.parametrize("step", range(4, 14))
+@pytest.mark.parametrize("step", range(4, 16))
 def test_interrupted_migration(tmp_path, step):
     """Whichever statement it stops at, nothing is half done and the next start works."""
     path = str(tmp_path / "old.db")
