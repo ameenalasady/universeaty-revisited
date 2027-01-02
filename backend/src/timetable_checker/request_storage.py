@@ -359,9 +359,10 @@ class RequestStorage:
 
         request_id = existing["id"]
         if not is_pending:
-            # The earlier watch is over, and so is the use of any number it had
+            # The earlier watch is over, and so are its failed emails and the use of any
+            # number it had
             cursor.execute(
-                f"UPDATE {self.WATCH_REQUESTS_TABLE} SET status = ?, notified_at = NULL, phone = ?, phone_agreed_at = ?, texted_at = NULL WHERE id = ?",
+                f"UPDATE {self.WATCH_REQUESTS_TABLE} SET status = ?, notified_at = NULL, phone = ?, phone_agreed_at = ?, texted_at = NULL, notify_fail_count = 0, last_notify_attempt_at = NULL WHERE id = ?",
                 (self.STATUS_PENDING, phone, agreed_at, request_id),
             )
             return (
