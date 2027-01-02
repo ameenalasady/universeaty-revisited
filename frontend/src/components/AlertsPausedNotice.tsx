@@ -3,7 +3,7 @@ import { useAlertsPaused } from "@/hooks/useCourseData";
 import { cn } from "@/lib/utils";
 
 /**
- * Slim notice while seat alerts can't be sent. It slides open, so that the page doesn't
+ * Slim notice while alert emails can't be sent. It slides open, so that the page doesn't
  * jump when the answer arrives. The outer element is always there because screen readers
  * only announce changes inside an existing status element.
  */
@@ -21,7 +21,7 @@ const AlertsPausedNotice: React.FC = () => {
       <div className="overflow-hidden">
         {paused && (
           <p className="mt-4 rounded-lg border border-yellow-500/20 bg-yellow-500/10 px-4 py-2.5 text-center text-sm font-medium text-balance text-yellow-800 dark:text-yellow-500">
-            Seat alerts are paused. We've hit today's email limit.
+            Email alerts are paused. We've hit today's sending limit.
           </p>
         )}
       </div>
