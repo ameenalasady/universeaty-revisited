@@ -173,9 +173,10 @@ export interface EmailHealth {
   level: HealthLevel;
   /** No provider takes emails now */
   stopped: boolean;
-  /** Why alerts go through the backup now, or null if they don't */
-  backup_reason: "daily_share_used" | "paused" | "last_email" | null;
-  primary: {
+  /** How many of the providers alerts skip now. If it is all of them, the backup is left. */
+  passed: number;
+  /** In the order of use, without the backup */
+  providers: {
     name: string | null;
     limit: number;
     alert_limit: number;
@@ -184,7 +185,9 @@ export interface EmailHealth {
     codes: number;
     resets_at: number;
     paused_until: number | null;
-  } | null;
+    /** Why alerts don't go through it now, or null if they can */
+    skipped: "daily_share_used" | "paused" | "last_email" | null;
+  }[];
   backup: { name: string; alerts: number; codes: number; paused_until: number | null };
   last_sent_at: number | null;
   alerts_not_sent: number;

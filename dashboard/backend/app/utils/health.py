@@ -118,6 +118,28 @@ def seat_checks(log, now):
 # --- Email ---
 
 
+BACKUP = "Gmail"
+
+
+def _providers_before_gmail(limits, counted, has_table):
+    """Each provider's name, daily limit and limit for alerts, in the order of use."""
+    found = [
+        (which, limits[f"{which}_SMTP_HOST"])
+        for which in ("PRIMARY", "SECONDARY")
+        if f"{which}_SMTP_HOST" in limits
+    ]
+    if len({name.lower() for _, name in found}) < len(found):
+        del found[1:]  # the main backend doesn't use the same host twice
+    if not found and has_table:  # set up somewhere else, or not any more
+        found = list(zip(("PRIMARY", "SECONDARY"), counted or [None], strict=False))
+    providers = []
+    for which, name in found:
+        limit = int(limits[f"{which}_SMTP_DAILY_LIMIT"])
+        reserve = int(limits[f"{which}_SMTP_AUTH_RESERVE"])
+        providers.append((name, limit, max(limit - reserve, 0)))
+    return providers
+
+
 def email(log, conn, limits, now):
     midnight = now // DAY * DAY  # UTC, which is when Resend starts a new day
     has_table = bool(columns(conn, "email_provider_sends"))
@@ -132,54 +154,58 @@ def email(log, conn, limits, now):
             )
         }
     sent = Counter((e.provider, e.is_code) for e in log.emails if e.at >= midnight)
-    primary = next(iter(counted), None) or log.primary_provider
-
-    limit = int(limits["PRIMARY_SMTP_DAILY_LIMIT"])
-    alert_limit = max(limit - int(limits["PRIMARY_SMTP_AUTH_RESERVE"]), 0)
-    used = counted.get(primary, 0)
+    last = next((e for e in reversed(log.emails) if e.at >= midnight), None)
 
     def paused_until(provider):
         until = log.provider_paused_until.get(provider, 0)
         return until if until > now else None
 
-    # Why alerts don't go through the primary provider now
-    reason = None
-    last = next((e for e in reversed(log.emails) if e.at >= midnight), None)
-    if has_table or primary:
+    providers = []
+    was_passed = last is not None  # whether the last email got past this provider
+    for name, limit, alert_limit in _providers_before_gmail(limits, counted, has_table):
+        used = counted.get(name, 0)
+        was_passed = was_passed and last.provider != name
+        # Why alerts don't go through this provider now
+        skipped = None
         if used >= alert_limit:
-            reason = "daily_share_used"
-        elif paused_until(primary):
-            reason = "paused"
-        elif last and last.provider != primary:
-            reason = "last_email"  # it must have failed, as it isn't used up
-    backup = "Gmail"
-    stopped = bool(paused_until(backup) and (reason or not primary))
+            skipped = "daily_share_used"
+        elif paused_until(name):
+            skipped = "paused"
+        elif was_passed:
+            skipped = "last_email"  # it must have failed, as it isn't used up
+        providers.append(
+            {
+                "name": name,
+                "limit": limit,
+                "alert_limit": alert_limit,
+                "used": used,
+                "alerts": sent[name, False],
+                "codes": sent[name, True],
+                "resets_at": midnight + DAY,
+                "paused_until": paused_until(name),
+                "skipped": skipped,
+            }
+        )
+    # How many providers alerts skip now. If it is all of them, Gmail is left.
+    passed = next(
+        (i for i, p in enumerate(providers) if not p["skipped"]), len(providers)
+    )
+    stopped = bool(passed == len(providers) and paused_until(BACKUP))
 
     problems = list(log.email_problems)
     not_sent = len(log.alerts_not_sent)
-    # A problem that the backup made up for is only listed
-    level = "error" if stopped else "warning" if reason or not_sent else "ok"
+    # A problem that the next provider made up for is only listed
+    level = "error" if stopped else "warning" if passed or not_sent else "ok"
     return {
         "level": level,
         "stopped": stopped,
-        "backup_reason": reason,
-        "primary": {
-            "name": primary,
-            "limit": limit,
-            "alert_limit": alert_limit,
-            "used": used,
-            "alerts": sent[primary, False],
-            "codes": sent[primary, True],
-            "resets_at": midnight + DAY,
-            "paused_until": paused_until(primary),
-        }
-        if has_table or primary
-        else None,
+        "passed": passed,
+        "providers": providers,
         "backup": {
-            "name": backup,
-            "alerts": sent[backup, False],
-            "codes": sent[backup, True],
-            "paused_until": paused_until(backup),
+            "name": BACKUP,
+            "alerts": sent[BACKUP, False],
+            "codes": sent[BACKUP, True],
+            "paused_until": paused_until(BACKUP),
         },
         "last_sent_at": log.emails[-1].at if log.emails else None,
         "alerts_not_sent": not_sent,

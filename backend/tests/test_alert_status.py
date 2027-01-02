@@ -14,7 +14,7 @@ URL = "/alerts/status"
 def gmail(tmp_path, monkeypatch):
     """Gmail as the only provider, with its own database. Connecting to it fails."""
     monkeypatch.setattr(email_utils, "DATABASE_PATH", str(tmp_path / "test.db"))
-    monkeypatch.setattr(email_utils, "PRIMARY_SMTP_ENABLED", False)
+    monkeypatch.setattr(email_utils, "SMTP_PROVIDERS", [])
     [provider] = email_utils._build_providers()
     monkeypatch.setattr(email_utils, "_providers", [provider])
     with (

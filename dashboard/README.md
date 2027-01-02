@@ -12,9 +12,9 @@ The first three cards answer whether everything works, and the header names the 
   24 hours with the share of courses that were missed, the same for groups over 1, 6 and 24
   hours, and how long checks take. It turns red when at least half of the courses were missed
   in the last 30 minutes, or when no check has ended for 5 minutes. Yellow starts at a tenth.
-- **Email**: emails today by provider, how much of the primary provider's daily limit went to
-  alerts and to access codes, when that limit resets (in your time zone), whether alerts go
-  through the backup now and why, and the last problems.
+- **Email**: emails today by provider, how much of each provider's daily limit went to alerts
+  and to access codes, when the limits reset (in your time zone), whether alerts go through a
+  later provider or the backup now and why, and the last problems.
 - **Texts**: on, paused, out of credit or off, and how many watches can't be alerted because of
   that. A rough number of texts and days left, the Twilio balance and when it was read, the
   budget, alerts in 24 hours against the limit, texts per day (with the sign-in codes that were
@@ -60,8 +60,9 @@ The dashboard reads the same production SQLite DB and log file as the scraper, s
 - **Log:** read once, including the rotated files needed for 24 hours, and after that only what
   was added. The patterns are in `log_stats.py`. If you reword a log message that it reads in the
   main backend, `tests/test_backend_messages.py` fails until the pattern follows.
-- **Limits:** the daily email limits and the limits for texts are set in `backend/.env`. That file
-  has secrets too, so only the lines with the names in `LIMIT_DEFAULTS` (`config.py`) are used.
+- **Limits:** the email providers' hosts and daily limits and the limits for texts are set in
+  `backend/.env`. That file has secrets too, so only the lines with the names in `LIMIT_DEFAULTS`
+  and `HOST_NAMES` (`config.py`) are used.
 - **Finished terms:** the database has only the IDs of terms. Their names come from the main API
   (`/terms`, every 10 minutes) or, if it never answered, from the ID. The main backend's own
   `terms.py` then tells whether a term is over.

@@ -51,9 +51,6 @@ EMAIL_SENT_RE = re.compile(
     r"HTML Email successfully sent to \S+ with subject '(.*)' via (\S+)$"
 )
 CODE_SUBJECT = "Your Universeaty Access Code"
-PRIMARY_RE = re.compile(
-    r"(?:No daily quota left on|Sending emails through) (\S+) (?:for the email|as) "
-)
 # These two stop all emails through a provider for a while
 PROVIDER_PAUSED_RE = re.compile(
     r"(?:SMTP circuit breaker OPEN for|The sending limit of) (\S+) .*"
@@ -149,7 +146,6 @@ class LogStats:
         self.emails = deque()
         self.email_problems = deque(maxlen=MAX_PROBLEMS)
         self.alerts_not_sent = deque()
-        self.primary_provider = None
         self.provider_paused_until = {}
 
         self.started_at = None
@@ -226,8 +222,6 @@ class LogStats:
             self.provider_paused_until[match[1]] = at + int(match[2])
         elif match := PROVIDER_WORKS_RE.match(message):
             self.provider_paused_until.pop(match[1], None)
-        elif match := PRIMARY_RE.match(message):
-            self.primary_provider = match[1]
         if level != "INFO" and not PROVIDER_SKIPPED_RE.match(message):
             self._add_email_problem(at, message)
 

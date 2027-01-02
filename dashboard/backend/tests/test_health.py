@@ -10,6 +10,7 @@ from timetable_checker.email_quota import DailyQuota
 from timetable_checker.sms_storage import SmsStorage
 
 RESEND = "smtp.resend.com"
+SES = "email-smtp.us-east-1.amazonaws.com"
 MINUTE = 60
 
 
@@ -74,29 +75,51 @@ def emails(get):
 def test_only_gmail(get, db, log):
     sent(log, "Gmail")
     data = emails(get)
-    assert data["primary"] is None
+    assert data["providers"] == []
     assert (data["level"], data["backup"]["alerts"]) == ("ok", 1)
 
 
-def test_daily_share(get, db, log, monkeypatch, tmp_path):
-    limits = tmp_path / "limits"
-    limits.write_text(
-        "PRIMARY_SMTP_DAILY_LIMIT=5\nPRIMARY_SMTP_AUTH_RESERVE=2 # codes\n"
-    )
-    monkeypatch.setattr(config, "LIMITS_PATH", str(limits))
+@pytest.fixture
+def settings(monkeypatch, tmp_path):
+    """Sets the main backend's .env."""
+    path = tmp_path / "settings"
+    monkeypatch.setattr(config, "LIMITS_PATH", str(path))
+    return path.write_text
+
+
+PRIMARY = f"""PRIMARY_SMTP_HOST={RESEND}
+PRIMARY_SMTP_DAILY_LIMIT=5
+PRIMARY_SMTP_AUTH_RESERVE=2 # codes
+"""
+SECONDARY = f"""SECONDARY_SMTP_HOST="{SES}"
+SECONDARY_SMTP_DAILY_LIMIT=3
+SECONDARY_SMTP_AUTH_RESERVE=0
+"""
+
+
+def skipped(data):
+    return [p["skipped"] for p in data["providers"]]
+
+
+@pytest.mark.parametrize("has_host", [True, False])
+def test_daily_share(get, db, log, settings, has_host):
+    settings(PRIMARY if has_host else PRIMARY.partition("\n")[2])
     quota = DailyQuota(RESEND, 5, db.path)
     for code in (True, False):
         quota.reserve()
         sent(log, RESEND, code)
     data = emails(get)
-    primary = data["primary"]
+    [primary] = data["providers"]
+    assert primary["name"] == RESEND
     assert (primary["used"], primary["alerts"], primary["codes"]) == (2, 1, 1)
     assert (primary["limit"], primary["alert_limit"]) == (5, 3)
     assert 0 < primary["resets_at"] - time.time() <= 24 * HOUR
-    assert data["backup_reason"] is None
+    assert (data["level"], data["passed"], primary["skipped"]) == ("ok", 0, None)
 
     quota.reserve()
-    assert emails(get)["backup_reason"] == "daily_share_used"
+    data = emails(get)
+    assert (data["level"], data["passed"]) == ("warning", 1)
+    assert skipped(data) == ["daily_share_used"]
 
 
 def test_paused_providers(get, db, log):
@@ -104,11 +127,61 @@ def test_paused_providers(get, db, log):
     pause = "SMTP circuit breaker OPEN for {} after 5 consecutive failures. Pausing its sends for 180s."
     log(pause.format(RESEND), module="email_utils", level="ERROR")
     data = emails(get)
-    assert (data["level"], data["backup_reason"]) == ("warning", "paused")
+    assert (data["level"], skipped(data)) == ("warning", ["paused"])
     log(pause.format("Gmail"), module="email_utils", level="ERROR")
     data = emails(get)
     assert data["stopped"] and data["level"] == "error"
     assert data["problem_count"] == 2
+
+
+def test_two_providers_before_gmail(get, db, log, settings):
+    settings(SECONDARY + PRIMARY)
+    data = emails(get)
+    assert [(p["name"], p["limit"], p["alert_limit"]) for p in data["providers"]] == [
+        (RESEND, 5, 3),
+        (SES, 3, 3),
+    ]
+    assert (data["level"], data["passed"]) == ("ok", 0)
+
+    for _ in range(3):
+        DailyQuota(RESEND, 5, db.path).reserve()
+        sent(log, RESEND)
+    DailyQuota(SES, 3, db.path).reserve()
+    sent(log, SES)
+    data = emails(get)
+    assert [(p["used"], p["alerts"]) for p in data["providers"]] == [(3, 3), (1, 1)]
+    assert (data["passed"], skipped(data)) == (1, ["daily_share_used", None])
+
+    # Gmail is used up, but there is another one left
+    limit = "The sending limit of {} is reached. Pausing its sends for 900s."
+    log(limit.format("Gmail"), module="email_utils", level="ERROR")
+    data = emails(get)
+    assert (data["level"], data["stopped"]) == ("warning", False)
+    log(limit.format(SES), module="email_utils", level="ERROR")
+    data = emails(get)
+    assert (data["level"], data["stopped"], data["passed"]) == ("error", True, 2)
+    assert skipped(data) == ["daily_share_used", "paused"]
+
+
+@pytest.mark.parametrize(
+    "last, expected",
+    [
+        (RESEND, [None, None]),
+        (SES, ["last_email", None]),
+        ("Gmail", ["last_email", "last_email"]),
+    ],
+)
+def test_last_email_shows_who_did_not_take_it(get, db, log, settings, last, expected):
+    settings(PRIMARY + SECONDARY)
+    sent(log, last)
+    data = emails(get)
+    assert skipped(data) == expected
+    assert data["passed"] == expected.count("last_email")
+
+
+def test_same_host_twice_counts_once(get, db, log, settings):
+    settings(PRIMARY + f"SECONDARY_SMTP_HOST={RESEND.upper()}\n")
+    assert [p["name"] for p in emails(get)["providers"]] == [RESEND]
 
 
 # --- Texts ---
@@ -228,8 +301,11 @@ def test_only_known_names_are_read_from_the_settings(tmp_path):
         "TWILIO_API_KEY_SECRET=not-a-real-secret\nPASSWORD=x\n"
         "SMS_BUDGET_DOLLARS='7.5'\nexport SMS_COST_DOLLARS=0.03\n"
         "SMS_DAILY_LIMIT_ALL=many\n# SMS_MIN_BALANCE_DOLLARS=9\n"
+        "PRIMARY_SMTP_HOST=smtp.example\nPRIMARY_SMTP_PASSWORD=x\n"
+        "SECONDARY_SMTP_HOST=\n"
     )
     limits = config.read_limits(str(path))
+    assert limits.pop("PRIMARY_SMTP_HOST") == "smtp.example"
     assert set(limits) == set(config.LIMIT_DEFAULTS)
     assert float(limits["SMS_BUDGET_DOLLARS"]) == 7.5
     assert float(limits["SMS_COST_DOLLARS"]) == 0.03
